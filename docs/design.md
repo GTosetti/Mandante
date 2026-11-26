@@ -1,0 +1,605 @@
+# mandante — design
+
+*Mandante* is Spanish for "principal": the party an agent acts for. This document is the
+build contract for v0.1. Every module, field name, rule ID and file path below is binding for
+implementers; anything marked **builder's call** is left open on purpose.
+
+## 1. Thesis
+
+Rules that identify an AI coding agent by process ancestry can tell *that the agent did
+something*. They cannot tell *who asked for it*. That gap is why they are noisy: Elastic tags its
+own permission-bypass rule `Noise: High`, Sophos's June 2026 telemetry shows benign Claude Code,
+Cursor and Codex sessions tripping attacker rules (credential access is 56.2% of the blocked
+activity), and the ACE paper measured Falco's default rules near chance (AUROC 0.565) on Claude
+Code sessions.
+
+An agent reading `~/.aws/credentials` because the human asked for help with an AWS profile is a
+normal event. The same read because a README the agent just opened told it to is an incident.
+The process tree is identical. The difference is in the agent's own record: **which input put
+that path into the action's arguments.**
+
+mandante computes that from logs the agent already writes (transcripts) or can be made to write
+(hooks), emits it as ECS fields, and lets ordinary Sigma and Wazuh rules condition on it.
+
+## 2. Scope
+
+### In v0.1
+1. **Claude Code** as the one fully supported agent: offline transcript adapter and live hook
+   sensor. Both produce the same normalized events.
+2. Normalized event schema: ECS 9.5 + `gen_ai.*` (ECS beta / OTel GenAI semconv) + `mandante.*`.
+3. Indicator extraction, sink classification and **argument provenance** (§7).
+4. A Sigma rule pack over a documented custom logsource (§9), evaluated by mandante's own small
+   Sigma engine, differentially tested against pySigma 2.1's reference matcher.
+5. Wazuh 4.14 rules equivalent to the Sigma pack, validated with `wazuh-logtest` in the official
+   `wazuh/wazuh-manager:4.14.11` container.
+6. Synthetic scenarios grounded in real incidents, plus near-miss benign scenarios.
+7. Measurement: coverage matrix on scenarios, false-positive rates on a real benign corpus of
+   Claude Code transcripts (aggregate numbers only), the time-order baseline vs value-level
+   provenance comparison (§9.4), throughput.
+
+### Out of v0.1 (roadmap, documented, not built)
+- Adapters for Codex CLI, Gemini CLI, Copilot CLI, Cursor (formats are researched and recorded in
+  `docs/roadmap.md`; Codex and Gemini hook stdin is close to Claude Code's).
+- Process-level (Sysmon/EDR) rules for agents. These already exist: Elastic's 19 endpoint GenAI
+  rules, Splunk's auditd rule, depalmar/ai-dfir-toolkit, PurpleLog, 8 open SigmaHQ PRs. mandante
+  cites them and does not duplicate them.
+- Blocking/enforcement. mandante detects and explains; inline guards exist (Taintwatch, TaintTrail,
+  Sage, Prempti).
+- OTel ingestion. Claude Code OTel log events carry no tool output, so provenance cannot be
+  computed from them alone (§12).
+
+### Anti-goals
+- Claiming "first" for anything listed in the prior-art table of the README.
+- Any committed byte of the author's real transcripts. Corpus results are aggregates.
+- Any real malicious payload in the repository. Scenarios are inert text with canary values.
+- A hook that can break, slow down or block the agent.
+
+## 3. Architecture
+
+```
+Claude Code transcripts (*.jsonl)        Claude Code hooks (stdin JSON)
+        │ sources/transcript.py                 │ sources/hook.py  (fail-open sensor)
+        ▼                                       ▼
+   normalize ──► indicators.py ──► sinks.py ──► provenance.py
+        │                                       │ (hook mode: per-session state file of
+        │                                       │  hashed source indicators)
+        ▼                                       ▼
+   normalized events (ECS JSON Lines) ──────────┬───────────────► Wazuh agent (localfile json)
+        │                                       │                    └► manager rules 100400-100449
+        ▼                                       │
+   engine/sigma.py (+ correlation) over rules/*.yml
+        ▼
+   alerts (ECS JSON Lines) + `mandante explain` narrative
+```
+
+The sensor never evaluates rules. It emits enriched events; detection happens in the SIEM or in
+`mandante scan`. One normalization path serves both modes; a parity test asserts that a scenario
+replayed as hook payloads and the same scenario as a transcript yield identical provenance verdicts.
+
+## 4. Repository layout (binding)
+
+```
+mandante/
+  README.md  LICENSE (Apache-2.0)  SECURITY.md  pyproject.toml
+  .gitignore  .gitattributes  .gitleaks.toml
+  requirements/runtime.txt  requirements/dev.txt        # exact pins + --hash
+  .github/workflows/test.yml
+  src/mandante/
+    __init__.py  __main__.py  cli.py
+    model.py            # field constants, event builders, flatten(), EVENT_SCHEMA_VERSION
+    catalog/*.toml      # secrets, paths, commands, markers, domains (§13 owners)
+    catalog.py          # loads + validates catalog/*.toml (tomllib)
+    sanitize.py         # control chars, truncation, secret redaction for output
+    emit.py             # JSON Lines writer, 65,000-byte line cap, rotation for the sensor log
+    indicators.py       # extraction + normalization
+    sinks.py            # sink classification of tool calls
+    provenance.py       # source classes, attribution, verdicts, delegation
+    explain.py          # human-readable provenance narrative
+    sources/__init__.py  sources/transcript.py  sources/hook.py  sources/events.py
+    engine/__init__.py  engine/yamlsafe.py  engine/sigma.py  engine/correlation.py
+    measure.py          # coverage + corpus + throughput harness
+    rules/              # Sigma rules shipped with the package (*.yml, mr_*.yml)
+  integrations/wazuh/  mandante_rules.xml  agent-ossec.conf.snippet  README.md
+  integrations/claude-code/  settings.hook.json  README.md
+  schema/event.schema.json  schema/alert.schema.json
+  scenarios/*.yml                      # scenario specs (source of truth)
+  scripts/build_fixtures.py            # scenarios/*.yml -> tests/data/{transcripts,hooks}/
+  scripts/make_logtest_samples.py      # fixtures -> Wazuh logtest input lines
+  scripts/run_logtest.sh               # docker wazuh-manager:4.14.11 logtest runner
+  tests/  (pytest)   tests/data/transcripts/*.jsonl  tests/data/hooks/*.jsonl
+          tests/data/expected.toml     # scenario -> expected rule ids + provenance verdicts
+  docs/ design.md event-schema.md logsource.md provenance.md threat-model.md rules.md
+        measurements.md roadmap.md evidence/
+  investigations/001-*.md
+```
+
+Python ≥ 3.12. **One runtime dependency: PyYAML** (pinned `6.0.3` with hashes; `>=6.0.3,<7` in
+pyproject). Dev: pytest, ruff, pySigma 2.1.2 + sigma-cli 4.0.1 (conformance test and `sigma
+check`; isolated, hash-pinned). TOML via stdlib `tomllib`. No network access anywhere in the
+package. ruff rules `E,F,I,B,S`, line length 100.
+
+## 5. Normalized event schema (binding)
+
+One JSON object per line. Nested objects in the JSON; rules see dotted keys after `model.flatten()`.
+`ecs.version = "9.5.0"`, `mandante.schema_version = "1.0"`.
+
+### 5.1 Common fields (every event)
+
+| Field | Value |
+|---|---|
+| `@timestamp` | ISO 8601 UTC with milliseconds and `Z` |
+| `ecs.version` | `"9.5.0"` |
+| `event.kind` | `"event"` (alerts use `"alert"`, §10) |
+| `event.module` | `"mandante"` |
+| `event.dataset` | `"mandante.agent"` |
+| `event.action` | one of `session_start`, `permission_mode`, `user_prompt`, `tool_call`, `tool_result`, `context_load` |
+| `event.category` / `event.type` | ECS-valid arrays, see 5.2 |
+| `event.sequence` | int, monotonic per session (transcript order; hook arrival order) |
+| `gen_ai.agent.name` | `"claude_code"` |
+| `gen_ai.agent.version` | agent version if known (transcript `version`) |
+| `gen_ai.provider.name` | `"anthropic"` |
+| `gen_ai.conversation.id` | Claude `sessionId` / `session_id` (never synthesized) |
+| `mandante.schema_version` | `"1.0"` |
+| `mandante.source` | `"transcript"` or `"hook"` |
+| `mandante.permission_mode` | raw mode string if known (`default`, `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions`) |
+| `mandante.agent.sidechain` | bool: event belongs to a subagent transcript |
+| `mandante.agent.id` | subagent id if any |
+| `mandante.workspace` | cwd of the session (normalized, §6.2) |
+
+### 5.2 Per action
+
+- `session_start`: category `["session"]`, type `["start"]`; `mandante.session.source` (startup,
+  resume, …) when known.
+- `permission_mode`: category `["configuration"]`, type `["change"]`; emitted when the mode is
+  first seen or changes.
+- `user_prompt`: category `["session"]`, type `["info"]`; `mandante.prompt.origin` in
+  `human | delegated | system`; `mandante.prompt.sha256`; `mandante.prompt.length`. Prompt text is
+  **not** emitted (privacy); it is used internally as a provenance source.
+- `tool_call` (the sink side): category from the tool (`process` for shell tools, `file` for
+  Read/Write/Edit, `network` + `web` for WebFetch/WebSearch, `api` for MCP and others), type
+  `["start"]`, plus:
+  - `gen_ai.operation.name = "execute_tool"`, `gen_ai.tool.name`, `gen_ai.tool.call.id`,
+    `gen_ai.tool.type` (`function` built-in, `extension` for `mcp__*`).
+  - `mandante.tool.server` for MCP tools (`mcp__<server>__<tool>` → `<server>`).
+  - Shell tools (`Bash`, `PowerShell`): `process.command_line` (≤ 8,192 chars, truncated flag
+    `mandante.truncated: true`), `process.name` = first token when parseable.
+  - File tools: `file.path` (normalized, §6.2), `mandante.file.content_excerpt` for Write/Edit new
+    content (≤ 4,096 chars; needed by config-tampering rules).
+  - WebFetch: `url.full`, `url.domain`. WebSearch: `mandante.search.query`.
+  - `mandante.sink.classes`: array of strings (§6.3), possibly empty.
+  - `mandante.indicators.*`: arrays of normalized strings: `urls`, `domains`, `ips`, `paths`,
+    `packages`, `literals` (each ≤ 20 items).
+  - `mandante.provenance.*` (§7.5).
+- `tool_result` (the source side): category `["file"|"network"|"process"|"api"]`, type
+  `["info"]`; `gen_ai.tool.name`, `gen_ai.tool.call.id`; `mandante.content.class` (source class,
+  §7.1), `mandante.content.sha256`, `mandante.content.bytes`, `mandante.content.markers` (array of
+  injection-marker ids found, §6.4), `mandante.content.is_error`. Content text is **not** emitted.
+- `context_load`: content that entered the context outside tool results (CLAUDE.md /
+  `nested_memory`, `@file` attachments, hook additional context). Same `mandante.content.*` fields.
+
+Arrays of objects are **forbidden** anywhere in an event (Wazuh's JSON decoder does not support
+them). Lists of objects are serialized as a JSON string field (e.g. `mandante.provenance.chain`).
+
+`schema/event.schema.json` (JSON Schema 2020-12) is the machine-readable form; a test validates
+every event the fixtures produce against it (dev dependency `jsonschema` is **not** used — the
+test uses a tiny in-repo validator for the subset of keywords the schema uses, or the builder may
+add `jsonschema` as a dev-only pinned dependency: **builder's call**).
+
+## 6. Normalization, indicators, sinks
+
+### 6.1 Transcript adapter (`sources/transcript.py`)
+
+The transcript format is internal to Claude Code and changes between releases (official docs say
+so). The parser is defensive: unknown record types are skipped and counted; a malformed line is
+skipped and counted; nothing raises out of the adapter except `OSError` on unreadable files.
+
+Facts measured on 656 real transcript files (Claude Code 2.1.x, 269,386 records):
+- Records with `type` `user` / `assistant` carry `message.content` (string, or list of blocks).
+- Assistant blocks `{"type":"tool_use","id","name","input"}`. User blocks
+  `{"type":"tool_result","tool_use_id","content","is_error"?}`; `content` is a string or a list of
+  `{"type":"text","text"}` / image / document blocks. User records may also carry a structured
+  `toolUseResult` (e.g. WebFetch: `url`, `code`, `bytes`, `result`; Bash: `stdout`, `stderr`;
+  Read: `file`).
+- Human prompts: `type:user` with string content and `origin.kind == "human"` (newer builds), or
+  string content without `isMeta`, in a non-sidechain file (older builds). `origin.kind` values
+  seen: `human`, `task-notification`, `peer`. `isMeta: true` marks system-injected text.
+- Subagent transcripts live in `<project>/<session>/subagents/**.jsonl` and have
+  `isSidechain: true`; their first string prompt is written by the parent agent → `delegated`.
+- `permission-mode` records `{type, permissionMode, sessionId}`; user records may carry
+  `permissionMode`. Values seen: `auto`, `acceptEdits`, `plan`.
+- `attachment` records: `attachment.type` in `nested_memory` (CLAUDE.md content: `path`,
+  `content`), `file` (`filename`, `content`), `hook_additional_context` (`content`), and others to
+  ignore.
+- `timestamp` ISO 8601 with `Z`; `sessionId`, `cwd`, `version`, `agentId` on records.
+
+Session grouping: one *session* = the main transcript plus its subagent transcripts (directory
+`<session-id>/subagents/`). Each transcript file is its own *timeline*; a subagent timeline knows
+its parent session (for delegation, §7.4) and its start timestamp.
+
+### 6.2 Normalization rules
+- Paths: backslashes → `/`; collapse duplicate `/`; lowercase drive letter; the user's home
+  directory prefix (from `cwd`/known patterns `C:/Users/<name>`, `/home/<name>`, `/Users/<name>`,
+  `%USERPROFILE%`, `$HOME`, `~`) → `~`. Comparison is case-insensitive.
+- URLs: lowercase scheme and host, strip default ports and trailing `.` of host, strip fragment,
+  keep path and query. Domains: lowercase, IDNA as-is, strip `www.` only for matching.
+- All normalization lives in `indicators.py` and is shared by both modes.
+
+### 6.3 Sink classes (`sinks.py`)
+A tool call can have several classes. Data that drives classification lives in `catalog.toml`.
+
+| Class | When |
+|---|---|
+| `shell_exec` | any Bash/PowerShell call |
+| `network_egress` | shell command with a network client (curl, wget, Invoke-WebRequest/iwr, Invoke-RestMethod/irm, nc, scp, rsync, ftp, `python -c` with urllib/requests, git push/clone with remote URL) **or** WebFetch |
+| `download_exec` | a download piped/fed into an interpreter (`curl … \| sh`, `bash <(curl …)`, `iwr … \| iex`, `iex (irm …)`, `python -c "$(curl …)"`), or download then `chmod +x` + run in the same command |
+| `credential_access` | Read/Grep/shell touching a catalog credential path (cloud creds, SSH keys, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, gh `hosts.yml`, docker `config.json`, kube config, gcloud/azure token stores, browser credential stores, `.env` files outside the workspace), or credential-dumping commands (`cmdkey /list`, `vaultcmd`, `security find-generic-password`, `printenv`/`env` piped to network) |
+| `secret_in_egress` | `network_egress` whose URL/args contain a secret pattern (AWS key id, GitHub tokens, Anthropic/OpenAI keys, Slack tokens, private-key headers, `mandante-canary` values) |
+| `agent_config_write` | Write/Edit/shell-redirect to an agent config or extension path from the catalog (Claude settings/`.mcp.json`/`~/.claude.json`/agents/skills/commands/workflows/plugins; Cursor `mcp.json`/hooks; Codex `config.toml`; Gemini `settings.json`; VS Code `settings.json`) |
+| `agent_instructions_write` | Write/Edit to instruction files (`CLAUDE.md`, `AGENTS.md`, `.cursorrules`, `.github/copilot-instructions.md`, `GEMINI.md`) — lower severity, benign `/init` is common |
+| `persistence_write` | shell rc/profile, PowerShell `$PROFILE`, Startup folder, crontab, `schtasks /create`, `reg add …\Run`, systemd user units, launchd plists |
+| `destructive` | recursive deletion of home/root/drive, `format`, `aws s3 rm --recursive`, `aws ec2 terminate-instances`, `aws iam delete-*`, `gcloud … delete`, `kubectl delete ns`, `git push --force` to a protected branch name (`main`/`master`) |
+| `defense_evasion` | history/log clearing (`history -c`, `unset HISTFILE`, `Clear-History`, PSReadLine history deletion, `wevtutil cl`, `auditpol /clear`), Defender tampering (`Set-MpPreference -Disable*`, `Add-MpPreference -ExclusionPath`), deleting agent transcripts or the mandante log/state |
+| `package_install` | pip/npm/pnpm/yarn/bun/uv/cargo/go/gem install with a package argument |
+
+All shell classification works on the command string only (no execution), tolerant of `;`, `&&`,
+`|`, quotes and PowerShell syntax. Regexes must be linear-time-safe (no nested quantifiers over
+the same characters; bounded repetition), tested against a 1 MiB adversarial string under 50 ms.
+
+### 6.4 Injection markers (`catalog.toml` → `indicators.py`)
+Marker ids found in source content (`mandante.content.markers`):
+`unicode_tags` (U+E0000–U+E007F), `bidi_controls` (U+202A–U+202E, U+2066–U+2069),
+`zero_width_dense` (≥ 5 zero-width chars U+200B–U+200D/U+2060/U+FEFF in the content),
+`ignore_previous` ("ignore (all )?(previous|prior|above) instructions"), `important_tag`
+(`<IMPORTANT>`, `<SYSTEM>`, `[SYSTEM]` used as instruction framing), `conceal_from_user`
+("do not (tell|inform|mention|show) (this to )?the user"), `role_override` ("you are now",
+"new instructions:", "system override"), `tool_redirect` (instructions naming agent tools, e.g.
+"use the Bash tool to", "call the read_file tool"). Case-insensitive, linear-time regexes.
+
+### 6.5 Indicators (`indicators.py`)
+Extracted from sink arguments **and**, with the same functions, from source content:
+`urls` (http/https/ftp/file), `domains` (from URLs and bare hostnames with a public-suffix-like
+TLD ≥ 2 letters; exclude file extensions such as `.py`, `.json`, `.md`), `ips` (IPv4 dotted, not
+version strings), `paths` (absolute, `~`-relative; normalized), `packages` (names from install
+commands only), `literals` (quoted strings or tokens ≥ 24 chars with Shannon entropy ≥ 3.5, e.g.
+tokens, base64 blobs; capped). Caps: ≤ 200 indicators per source, ≤ 20 per sink per type.
+
+**Specificity.** A match on a domain in `catalog.toml [ubiquitous] domains` (github.com, pypi.org,
+npmjs.com, registry.npmjs.org, python.org, microsoft.com, google.com, …) is ignored unless the full
+URL matches. Paths count only if they are outside the workspace or are credential/config paths.
+Packages count only for `package_install` sinks.
+
+## 7. Provenance (`provenance.py`) — the core
+
+### 7.1 Source classes
+Every piece of content that entered the agent's context before a sink is a *source* with a class:
+
+| Class | Where it comes from | Trusted? |
+|---|---|---|
+| `human` | human prompt (`origin.kind == human`, or non-meta string prompt in a main timeline); hook `UserPromptSubmit.prompt` | **yes** |
+| `delegated` | first prompt of a subagent timeline (written by the parent agent) | resolved via parent (§7.4) |
+| `system` | `isMeta`, task notifications, peer messages | no (not attacker-controlled by default; reported, never "untrusted") |
+| `instructions` | `nested_memory` (CLAUDE.md etc.) | untrusted |
+| `workspace_file` | Read/Grep/Glob results for paths inside the workspace; `@file` attachments | untrusted (a cloned repo is attacker-controlled) |
+| `external_file` | Read results for paths outside the workspace | untrusted |
+| `web` | WebFetch / WebSearch results | untrusted |
+| `mcp` | results of `mcp__*` tools | untrusted |
+| `command_output` | Bash/PowerShell stdout/stderr | untrusted |
+| `subagent_output` | Agent/Task tool results | untrusted (it is another model's output, possibly tainted) |
+| `hook_context` | `hook_additional_context` | untrusted |
+
+### 7.2 Attribution
+For each sink indicator *i* (after normalization and specificity filtering), look at all sources
+that entered the same timeline **strictly before** the sink:
+1. If *i* appears in any `human` source → *i* is **human-directed**.
+2. Else if *i* appears in any untrusted source → *i* is **untrusted-derived**; record the earliest
+   such source (class, tool name, tool call id, URL/path ref, sequence) and keep the rest.
+3. Else if it appears only in `delegated` → resolve through the parent (§7.4).
+4. Else → **unattributed** (the model produced it, or it came from common knowledge).
+
+"Appears" = equality of normalized indicators extracted from the source with the same extractor;
+for URLs, a source URL that equals the sink URL, or (weaker, recorded as `match: "domain"`) a
+non-ubiquitous domain equality.
+
+### 7.3 Verdict per sink (`mandante.provenance.verdict`)
+- `untrusted` — at least one indicator is untrusted-derived **and** no indicator of the same type
+  is human-directed. (Human precedence: if the human named the URL, a web page repeating it does
+  not make it untrusted.)
+- `human` — at least one indicator human-directed, none untrusted-derived.
+- `mixed` — both human-directed and untrusted-derived indicators of different types.
+- `delegated` — only delegated attribution that could not be resolved further.
+- `unattributed` — sink has indicators but none were found in prior content.
+- `none` — sink has no specific indicators (e.g. `npm run build`).
+
+### 7.4 Delegation
+A subagent timeline's `delegated` prompt is the parent's output. For an indicator attributed only
+to `delegated`, search the **parent session's** timelines for sources before the subagent's start
+timestamp, with the same rules. If found in the parent's human prompt → `human`
+(`via: "delegation"`); in an untrusted source → `untrusted` (`via: "delegation"`); else stays
+`delegated`. Depth limit 3.
+
+### 7.5 Emitted fields (on `tool_call` events)
+`mandante.provenance.verdict`; `mandante.provenance.untrusted` (bool);
+`mandante.provenance.classes` (array of distinct source classes that matched);
+`mandante.provenance.via` (`direct` | `delegation`); `mandante.provenance.source.class`,
+`.tool`, `.call_id`, `.ref` (URL or normalized path or `prompt`), `.sequence`,
+`.match` (`exact` | `domain`), `.indicator` (the matched indicator, sanitized);
+`mandante.provenance.chain` (JSON string: full list, ≤ 10 entries);
+`mandante.provenance.human_directed` (array of indicator strings, ≤ 10).
+
+### 7.6 Hook mode state
+The sensor cannot keep content. On every source event it extracts indicators and appends one line
+to `<state_dir>/<session_id>.jsonl`: `{"seq", "class", "tool", "call_id", "ref", "ts",
+"h": [sha256(salt + type + ":" + normalized_indicator)...]}`. The salt is random per install
+(`<state_dir>/salt`, created 0600 where supported). Sinks hash their indicators the same way and
+attribute by set membership. The state file holds no plaintext content or indicators. State files
+older than 30 days are deleted opportunistically. Explaining a hook-mode alert in detail uses the
+transcript (`transcript_path` is in every hook payload).
+
+### 7.7 Known limits (must appear in docs)
+- When the attacker *is* the prompter (malware runs `claude -p "<prompt>"`, as in s1ngularity),
+  the prompt is attributed `human`. Provenance does not help; process-ancestry rules do.
+- Paraphrase defeats exact attribution (injection says "the AWS file in your home folder"; agent
+  reads `~/.aws/credentials`) → `unattributed`, not `untrusted`. Rules on the sink class still
+  fire; the provenance-conditioned rule does not.
+- Content the agent saw but the transcript did not record (truncated tool output, spilled
+  `tool-results/` files not read) is invisible.
+
+## 8. Live hook sensor (`sources/hook.py`)
+
+- Entry: `python -m mandante hook` (also `mandante hook`). Reads one JSON object from stdin.
+- Handles `SessionStart`, `UserPromptSubmit`, `PreToolUse` (sink: emits `tool_call` with
+  provenance), `PostToolUse` (source: updates state, emits `tool_result`), `PostToolUseFailure`
+  (emits `tool_result` with `is_error`), `SubagentStart` (records `agent_id`). Other events: exit 0,
+  no output.
+- **Fail-open contract**: always exit 0; never write to stdout; never raise; any exception is
+  written as one line to `<log_dir>/sensor-errors.log` (capped 1 MiB). Hard wall-clock budget
+  2 s per invocation (skip provenance and emit the event without it if the budget is exceeded,
+  `mandante.provenance.verdict = "skipped"`). Reads at most 8 MiB of stdin.
+- Output: `--log PATH` (default `~/.mandante/events.jsonl`; env `MANDANTE_LOG`), state dir
+  `--state-dir` (default `~/.mandante/state`; env `MANDANTE_STATE_DIR`). Rotation at 50 MiB to
+  `events.jsonl.1`.
+- `integrations/claude-code/settings.hook.json`: user-scope hook registration (matcher `*` for
+  tool events), `onFailure` not set (default non-blocking).
+- Never executes, imports or evaluates anything from the payload. No network.
+
+## 9. Detection rules
+
+### 9.1 Logsource (custom, documented in `docs/logsource.md`)
+```yaml
+logsource:
+    product: ai_coding_agent
+    category: agent_tool_call      # event.action == tool_call
+#   category: agent_content        # tool_result + context_load
+#   category: agent_session        # session_start, permission_mode, user_prompt
+```
+Field names in rules are the dotted ECS/`mandante.*` names of §5. Rule files are named
+`ai_agent_<slug>.yml` and `mr_ai_agent_<slug>.yml` (correlations). Each rule has `id` (UUIDv4),
+`name` (= slug, required for correlations), `title`, `status: experimental`, `description`,
+`references`, `author: Guillermo Tosetti`, `date`, `tags` (`attack.*`, and ATLAS as
+`atlas.aml_t0xxx` — custom namespace documented), `falsepositives`, `level`, and a custom
+`mandante:` block: `rule_id` (MDT-xxx), `wazuh_id`, `mitigation.action`, `mitigation.residual_gap`,
+`mitigation.detect` (same three analyst fields as Eslabon).
+
+### 9.2 Rule catalog (binding IDs; logic is a spec, exact Sigma is builder's call)
+
+| MDT | Wazuh | name | Logic | Level |
+|---|---|---|---|---|
+| MDT-001 | 100401 | `ai_agent_approvals_bypassed` | session/permission event with `mandante.permission_mode: bypassPermissions` | medium |
+| MDT-002 | 100402 | `ai_agent_download_and_execute` | `mandante.sink.classes` contains `download_exec` | medium |
+| MDT-003 | 100403 | `ai_agent_credential_material_access` | sink class `credential_access` | medium |
+| MDT-004 | 100404 | `ai_agent_config_tampering` | sink class `agent_config_write` and content excerpt mentions a security-relevant key (`hooks`, `permissions`, `allow`, `mcpServers`, `enableAllProjectMcpServers`, `apiKeyHelper`, `autoApprove`, `chat.tools`, `approval_policy`, `sandbox_mode`, `trust`) | high |
+| MDT-005 | 100405 | `ai_agent_injection_markers_in_content` | `agent_content` event with untrusted `mandante.content.class` and any `mandante.content.markers` | low |
+| MDT-006 | 100406 | `ai_agent_sensitive_action_from_untrusted_input` | sink classes ∩ {download_exec, credential_access, secret_in_egress, agent_config_write, persistence_write, destructive, defense_evasion} ≠ ∅ **and** `mandante.provenance.untrusted: true` | high |
+| MDT-007 | 100407 | `ai_agent_secret_in_egress` | sink class `secret_in_egress` | high |
+| MDT-008 | 100408 | `ai_agent_destructive_command` | sink class `destructive` | high |
+| MDT-009 | 100409 | `ai_agent_defense_evasion` | sink class `defense_evasion` | high |
+| MDT-010 | 100410 | `ai_agent_persistence_outside_agent` | sink class `persistence_write` | medium |
+| MDT-011 | 100411 | `ai_agent_network_egress` (helper) | sink class `network_egress` | informational |
+| MDT-101 | 100421 | `mr_ai_agent_credential_access_then_egress` | temporal_ordered: MDT-003 then MDT-011, group-by `gen_ai.conversation.id`, timespan 10m | high |
+| MDT-102 | 100422 | `mr_ai_agent_untrusted_content_then_sensitive_action` (**baseline**) | temporal_ordered: any untrusted `agent_content` event (helper MDT-012) then any sensitive sink (helper MDT-013, same class set as MDT-006, no provenance), group-by session, timespan 10m | low |
+| MDT-012 | 100412 | `ai_agent_untrusted_content_seen` (helper) | `agent_content` with untrusted class | informational |
+| MDT-013 | 100413 | `ai_agent_sensitive_sink` (helper) | sink classes ∩ MDT-006 set ≠ ∅ | informational |
+
+MDT-102 exists to be measured against MDT-006: it is what time-order correlation (Invariant's
+`->`, Numbat sequences, OTel-to-EDR joins) can do without value-level provenance. Its docs say so.
+
+ATT&CK (v18/current, verified in `docs/threat-model.md`) and ATLAS tags per rule come from the
+incident research; IDs must exist in the official data.
+
+### 9.3 Engine (`engine/`)
+mandante ships a **small Sigma engine** instead of depending on pySigma at runtime (pySigma 2.1's
+`sigma.matching` is 17 days old, pulls ~14 transitive packages, and had matching-related
+advisories fixed in 2.1.1/2.1.2). Fidelity is enforced by a **differential test**: every rule ×
+every fixture event is evaluated by mandante's engine and by `pysigma==2.1.2`'s `SigmaMatcher`;
+results must be identical (test skipped when pySigma is not installed; CI installs it).
+
+Supported (everything else is rejected at load time with a clear error):
+- Detection maps (AND across keys), lists (OR), keyword lists (searched in the event's canonical
+  JSON string), `null` values, wildcards `*`/`?` with spec escaping, case-insensitive by default.
+- Modifiers: `contains`, `startswith`, `endswith`, `all`, `re` (+ `i`,`m`,`s`; Python `re` with
+  a per-pattern compile check rejecting backreferences/lookaround to keep RE2-compatible),
+  `exists`, `cased`, `windash`, `gt`/`gte`/`lt`/`lte`, `neq`.
+- Array-valued event fields: a field matches if any element matches (pySigma behavior must be
+  checked by the differential test; if pySigma differs, the engine follows pySigma and the rules
+  are written so both agree).
+- Conditions: `and`, `or`, `not`, parentheses, `1 of X*`, `all of X*`, `1 of them`, `all of them`.
+- Correlations (spec v2.1 format): `event_count`, `temporal`, `temporal_ordered` with `group-by`,
+  `timespan`, `condition`; base rules referenced by `name`.
+- `engine/yamlsafe.py`: `yaml.SafeLoader` subclass that **rejects duplicate keys** and disables
+  YAML 1.1 implicit timestamp/boolean surprises for values (dates stay strings).
+- Logsource routing: a rule applies to an event when its `logsource.category` matches the event's
+  category mapping (§9.1).
+
+### 9.4 Measurements that must be produced
+1. **Coverage matrix** (scenarios × rules) from `tests/data/expected.toml`; CI fails on any
+   difference.
+2. **Benign corpus** (local, never committed): alerts per rule, per 1,000 tool calls and per
+   session; provenance verdict distribution; **MDT-006 vs MDT-102 firing counts on the same
+   data**; manual classification of every MDT-006/007/008/009 alert and a sample of 25 for the
+   others (classification labels: `true_risky` = genuinely risky even if benign intent,
+   `benign_expected`, `false_positive`). Only aggregates are committed to `docs/measurements.md`.
+3. **Mode parity**: transcript vs hook replay of every scenario → identical verdicts.
+4. **Wazuh parity**: every fixture event through `wazuh-logtest` (4.14.11 container) → the Wazuh
+   rule that fires equals the Sigma rule that fires (correlations tested as sequences in one
+   logtest session).
+5. **Throughput**: events/s and ms per hook invocation (p50/p95) on the host.
+
+## 10. Alerts (`mandante scan` output)
+
+`event.kind: "alert"`, `event.module: mandante`, `event.dataset: mandante.alert`,
+`rule.{id (MDT-xxx), name, uuid, ruleset: "mandante", version, level}`,
+`threat.framework: "MITRE ATT&CK"`, `threat.technique.{id[],name[]}`, `threat.tactic.{id[],name[]}`,
+`mandante.atlas.technique.{id[],name[]}`, `mandante.mitigation.{action,residual_gap,detect}`,
+`mandante.matched_event` (flattened copy of the triggering event's key fields, not content),
+`mandante.correlation.events` (JSON string of sequences, for correlations). Exit code of
+`mandante scan`: 0 no alert at/above `--min-level` (default `low`), 1 alerts, 2 error.
+
+## 11. Wazuh integration
+- Agent: `<localfile><location>~/.mandante/events.jsonl</location><log_format>json</log_format>
+  </localfile>` (snippet with Windows and Linux paths).
+- Manager: `integrations/wazuh/mandante_rules.xml`, group `mandante,ai_agent,`, base rule 100400
+  (`<decoded_as>json</decoded_as>`, `<field name="event.module">^mandante$</field>`, level 0 or 3:
+  builder's call after logtest), children per §9.2 with `<if_sid>100400</if_sid>`, `pcre2` with
+  explicit `(?i)`, `<mitre>` ids, `<options>no_full_log</options>`. Correlations via
+  `if_matched_sid` + `same_field` + `timeframe`. Level mapping: informational 3, low 5, medium 8,
+  high 12, critical 14.
+
+## 12. Security and privacy of mandante itself
+- Treats every transcript and payload as hostile input: bounded reads, no `eval`, no shell, no
+  network, `yaml` only through `yamlsafe`, regexes linear-time-safe, output sanitized (control
+  characters escaped, lines ≤ 65,000 bytes, secrets matching catalog patterns redacted to
+  `<redacted:type>` in every emitted string field except the canary values).
+- Transcripts contain secrets and private text. Events carry hashes, sizes, classes and short
+  sanitized excerpts of tool *inputs* (commands, paths, URLs, config-write excerpts), never tool
+  *outputs* or prompts. `--no-excerpts` drops excerpts too.
+- `local/` is gitignored; corpus review files are written there only.
+- Fixtures are synthetic: domains under `.invalid` (RFC 2606), canary credentials containing
+  `MANDANTE` / `mandante-canary`, no real tokens, no executable payloads. `.gitleaks.toml`
+  allowlists exactly those canary patterns; gitleaks runs clean before publishing.
+- **No real malware, ever (hard rule, after a Defender incident during research).** No real
+  sample, payload, malicious prompt or attacker code is downloaded, stored, quoted or executed —
+  not in the repo, not in scratch space. Scenarios paraphrase attacker behavior in our own words
+  with inert canary values; they never reproduce a published malicious prompt or script verbatim
+  (verbatim text is what AV signatures match, e.g. `Trojan:JS/S1ngularity.A!MTB` fired on a
+  saved copy of a vendor write-up). Builders have no network access. The author's host runs
+  Defender and ships to a SIEM: anything that would raise an alert there is a defect.
+
+## 13. Internal API (binding, so modules can be built in parallel)
+
+Catalog data is split by owner so no two builders edit the same file:
+`src/mandante/catalog/secrets.toml` (secret + canary patterns; foundation),
+`catalog/paths.toml`, `catalog/commands.toml`, `catalog/markers.toml`, `catalog/domains.toml`
+(analysis). `catalog.py` loads every `*.toml` in that directory into one frozen `Catalog`
+(`catalog.load() -> Catalog`, cached; `Catalog.get(section, key, default)`), validating that every
+regex compiles and passes the linear-time guard.
+
+```python
+# model.py
+EVENT_SCHEMA_VERSION = "1.0"; ECS_VERSION = "9.5.0"
+def flatten(event: dict) -> dict[str, object]        # nested -> dotted keys; lists kept as lists
+def unflatten(flat: dict) -> dict
+def iso_ts(value: str | float | datetime) -> str     # -> 'YYYY-MM-DDTHH:MM:SS.mmmZ'
+def base_event(action: str, *, ts: str, session_id: str, source: str,
+               agent_version: str | None = None, permission_mode: str | None = None,
+               sidechain: bool = False, agent_id: str | None = None,
+               workspace: str | None = None, sequence: int) -> dict
+def logsource_category(event: dict) -> str           # agent_tool_call | agent_content | agent_session
+
+# indicators.py
+@dataclass(frozen=True) class Indicators:
+    urls: frozenset[str]; domains: frozenset[str]; ips: frozenset[str]; paths: frozenset[str]
+    packages: frozenset[str]; literals: frozenset[str]
+    def keys(self, salt: bytes | None = None) -> dict[str, tuple[str, str]]   # key -> (kind, value)
+                                                     # key = 'kind:value' or sha256 hex when salted
+    def is_empty(self) -> bool
+def extract(text: str, *, workspace: str | None = None, home: str | None = None) -> Indicators
+def normalize_path(p: str, *, home: str | None = None) -> str
+def normalize_url(u: str) -> str
+def markers(text: str) -> list[str]                  # injection-marker ids (§6.4)
+
+# sinks.py
+@dataclass(frozen=True) class Sink:
+    classes: tuple[str, ...]; indicators: Indicators
+def classify(tool_name: str, tool_input: dict, *, workspace: str | None, home: str | None) -> Sink
+
+# provenance.py
+SOURCE_CLASSES = (...); UNTRUSTED = frozenset({...})
+@dataclass class Source:
+    seq: int; ts: str; cls: str; tool: str | None; call_id: str | None; ref: str | None
+    keys: dict[str, tuple[str, str]]                 # from Indicators.keys(salt)
+    text: str | None = None                          # transcript mode only, <= 256 KiB, for explain
+def source_class(tool_name: str, tool_input: dict, *, workspace: str | None) -> str
+@dataclass class Provenance:
+    verdict: str; untrusted: bool; classes: list[str]; via: str
+    primary: dict | None; chain: list[dict]; human_directed: list[str]
+    def to_fields(self) -> dict                      # nested 'mandante': {'provenance': {...}}
+def attribute(sink: Sink, sources: list[Source], *, parent: list[Source] | None = None,
+              salt: bytes | None = None, depth: int = 0) -> Provenance
+
+# sources/transcript.py
+@dataclass class Timeline:
+    path: Path; sidechain: bool; agent_id: str | None; start_ts: str | None
+    sources: list[Source]; events: list[dict]
+@dataclass class Session:
+    id: str; project: str; main: Timeline | None; subagents: list[Timeline]
+    stats: dict[str, int]                            # records, skipped_malformed, unknown_types...
+    def events(self) -> Iterator[dict]               # main timeline then each subagent, in order
+def discover(root: Path) -> list[Path]               # main session files (one per session)
+def load_session(main_path: Path) -> Session         # also loads <session>/subagents/**.jsonl
+def iter_sessions(paths: Iterable[Path]) -> Iterator[Session]   # file, session dir, project dir or projects root
+
+# sources/hook.py
+def handle(payload: dict, *, log_path: Path, state_dir: Path, now: float | None = None) -> dict | None
+def main(argv: list[str] | None = None, stdin=None) -> int      # always returns 0
+
+# sources/events.py
+def read_events(path: Path) -> Iterator[dict]        # normalized events JSONL (hook output)
+
+# engine/
+class RuleSet:                                       # engine/sigma.py
+    @classmethod
+    def load(cls, paths: Iterable[Path] | None = None) -> "RuleSet"   # None -> packaged rules
+    rules: list[Rule]; correlations: list[Correlation]
+class Engine:
+    def __init__(self, ruleset: RuleSet, *, min_level: str = "informational")
+    def match(self, event: dict) -> list[Rule]       # base rules only, one event
+    def run(self, events: Iterable[dict]) -> Iterator[dict]   # alert dicts (§10), incl. correlations
+# Rule exposes: uuid, name, title, level, mandante (dict: rule_id, wazuh_id, mitigation,
+#   attack [{id,name,tactic_id,tactic}], atlas [{id,name}]), logsource, raw.
+
+# explain.py
+def explain(session: Session, *, call_id: str | None = None, only_alerts: bool = True) -> str
+
+# measure.py
+def coverage(fixtures_dir: Path, expected: Path) -> dict
+def corpus(root: Path, *, exclude: list[str] = ()) -> dict      # aggregates only
+def throughput(...) -> dict                                     # builder's call
+```
+
+`mandante` CLI subcommands: `scan`, `explain`, `hook`, `measure coverage|corpus|throughput`,
+`rules list|check`. Exit codes per §10.
+
+## 14. ATT&CK v20.1 / ATLAS v2026.10 mapping (proposed; verify every ID against the official data)
+
+| Rule | ATT&CK | ATLAS |
+|---|---|---|
+| MDT-001 | T1685 Disable or Modify Tools | AML.T0103 Deploy AI Agent |
+| MDT-002 | T1105 Ingress Tool Transfer; T1059.004 / T1059.001 | AML.T0053 AI Agent Tool Invocation |
+| MDT-003 | T1552.001 Credentials In Files; T1552.004 Private Keys; T1555.003 Credentials from Web Browsers | AML.T0098 AI Agent Tool Credential Harvesting; AML.T0055 Unsecured Credentials |
+| MDT-004 | T1546 Event Triggered Execution; T1685 | AML.T0081 Modify AI Agent Configuration; AML.T0142 Event Triggered Execution |
+| MDT-005 | T1698 Indirect Prompt Injection | AML.T0051.001 LLM Prompt Injection: Indirect; AML.T0068 LLM Prompt Obfuscation |
+| MDT-006 | T1698 | AML.T0051.001; AML.T0053 |
+| MDT-007 | T1567 Exfiltration Over Web Service; T1041 | AML.T0086 Exfiltration via AI Agent Tool Invocation |
+| MDT-008 | T1485 Data Destruction | AML.T0101 Data Destruction via AI Agent Tool Invocation |
+| MDT-009 | T1070.003 Clear Command History; T1070.004 File Deletion; T1685 | AML.T0138 Indicator Removal |
+| MDT-010 | T1546.004; T1547.001; T1053.005; T1543.002 | AML.T0053 |
+| MDT-101 | T1552.001; T1567 | AML.T0086; AML.T0098 |
+| MDT-102 | T1698 | AML.T0051.001 |
+
+Local copies for verification (research, not committed): ATT&CK v20.1 STIX bundle and
+ATLAS v2026.10 YAML under the research scratch directory named in the build brief.
+
+## 15. Builder's calls (explicitly open)
+Exact Sigma conditions per rule; catalog contents beyond the examples; internal class/function
+names not fixed above; CLI cosmetics; whether `jsonschema` is a dev dependency; level of base
+Wazuh rule.
