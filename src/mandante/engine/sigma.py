@@ -178,6 +178,12 @@ class RuleSet:
         )
 
 
+def _completes(hit: correlation.CorrelationHit) -> bool:
+    """Whether a firing is on the step that completes its correlation (see Engine.run)."""
+    item = hit.correlation
+    return item.type != "temporal_ordered" or hit.trigger.rule == item.rules[-1]
+
+
 class Engine:
     """Evaluates a RuleSet: ``match`` for one event, ``run`` for a stream of alerts."""
 
@@ -199,13 +205,22 @@ class Engine:
         """
         return self._match(model.flatten(event))
 
-    def run(self, events: Iterable[Mapping[str, object]]) -> Iterator[dict[str, Any]]:
+    def run(
+        self, events: Iterable[Mapping[str, object]], *, pysigma_refires: bool = False
+    ) -> Iterator[dict[str, Any]]:
         """Alerts at or above ``min_level``: base-rule alerts as their events arrive, then
         correlation alerts in time order once the input ends.
 
         Events that are not mappings, whose keys collide when flattened, or that nest too
         deeply to walk are skipped; an event without a valid ``@timestamp`` alerts at the epoch
         and feeds no correlation.
+
+        Matching is pySigma's, which fires a ``temporal_ordered`` correlation again on every
+        later match of *any* of its rules while the ordered run is in the window. An alert is
+        raised only for a match of the correlation's *last* rule, so ``matched_event`` is
+        always the step that completes the sequence: a second credential read after an
+        egress must not be reported as "accessed credentials then sent data out".
+        ``pysigma_refires`` keeps every firing, for the differential test against pySigma.
         """
         collector = correlation.Collector(self.ruleset.correlations)
         for event in events:
@@ -232,6 +247,8 @@ class Engine:
                         summary=summary,
                     )
         for hit in collector.finish():
+            if not (pysigma_refires or _completes(hit)):
+                continue
             if self._alerts(hit.correlation.level):
                 yield alerts.correlation_alert(hit)
 

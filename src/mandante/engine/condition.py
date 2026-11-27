@@ -18,7 +18,9 @@ Predicate = Callable[[T], bool]
 MAX_DEPTH = 64
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]+")
 RESERVED = frozenset({"and", "or", "not", "of", "1", "all", "any", "them"})
-_TOKEN = re.compile(r"\s*(?:(\()|(\))|([A-Za-z0-9_*-]+)|(\S))")
+# Only pyparsing's default whitespace (space, tab, CR, LF) separates tokens, as in pySigma; any
+# other character, Unicode spaces included, is reported instead of skipped.
+_TOKEN = re.compile(r"[ \t\r\n]*(?:(\()|(\))|([A-Za-z0-9_*-]+)|([^ \t\r\n]))")
 
 
 @dataclass(frozen=True)

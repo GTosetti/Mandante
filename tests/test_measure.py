@@ -61,8 +61,8 @@ def test_corpus_counts_alerts_and_verdicts(reviewed: dict[str, Any]) -> None:
     }
     pair = reviewed["mdt006_vs_mdt102"]
     assert pair["MDT-006"] == {"alerts": 2, "tool_calls": 2, "sessions": 1}
-    # MDT-102 also re-fires on the two later tool results; only tool calls count as flagged.
-    assert pair["MDT-102"] == {"alerts": 4, "tool_calls": 2, "sessions": 1}
+    # MDT-102 alerts only on the sensitive calls that complete it, never on later tool results.
+    assert pair["MDT-102"] == {"alerts": 2, "tool_calls": 2, "sessions": 1}
     assert pair["sessions_both"] == 1
     assert pair["sessions_only_mdt006"] == pair["sessions_only_mdt102"] == 0
     assert reviewed["records"]["files"] == 2
@@ -97,10 +97,20 @@ def test_review_file_lists_alerts_for_classification(reviewed: dict[str, Any]) -
     assert S01_PROMPT not in text
 
 
-def test_review_files_are_never_overwritten(tmp_path: Path) -> None:
+def test_review_files_are_never_overwritten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A frozen clock: both writes get the same timestamp, as within one Windows clock tick.
+    frozen = measure.datetime(2026, 11, 26, 12, 0, 0, tzinfo=measure.UTC)
+    clock = type("FrozenClock", (), {"now": staticmethod(lambda tz=None: frozen)})
+    monkeypatch.setattr(measure, "datetime", clock)
     review = measure._Review()
-    first, second = review.write(tmp_path), review.write(tmp_path)
-    assert first != second and first.exists() and second.exists()
+    first = review.write(tmp_path)
+    first.write_text("labels the reviewer added\n", encoding="utf-8")
+    second, third = review.write(tmp_path), review.write(tmp_path)
+    assert len({first, second, third}) == 3
+    assert all(path.exists() for path in (first, second, third))
+    assert first.read_text(encoding="utf-8") == "labels the reviewer added\n"
 
 
 def _sampled(order: range) -> list[str]:
@@ -167,5 +177,5 @@ def test_measure_cli(
     )
     result = json.loads(capsys.readouterr().out)
     assert code == (0 if result["ok"] else 1)
-    assert len(result["matrix"]) == 17 and len(result["rules"]) == 15
+    assert len(result["matrix"]) == 19 and len(result["rules"]) == 15
     assert cli.main(["measure", "corpus", str(tmp_path / "missing")]) == 2

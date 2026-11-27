@@ -404,8 +404,8 @@ def corpus(
 def _flagged_call(session: str, alert: Mapping[str, Any]) -> list[tuple[object, ...]]:
     """The tool call an alert flags, if any.
 
-    Like pySigma, the engine re-fires a correlation on later content events while its window
-    holds; counting flagged tool calls keeps MDT-102 from being charged for those.
+    The engine raises an ordered correlation only on its completing step, so MDT-102 alerts
+    are sensitive calls already; counting tool calls also dedupes several rules per call.
     """
     matched = alert["mandante"]["matched_event"]
     if matched.get(model.F_EVENT_ACTION) != model.ACTION_TOOL_CALL:
@@ -430,6 +430,23 @@ def _baseline_cell(fired: set[str]) -> str:
 
 def _rate(count: float, per: float, *, digits: int = 3) -> float:
     return round(count / per, digits) if per else 0.0
+
+
+def _create_new(directory: Path, stem: str) -> tuple[Path, int]:
+    """Create ``<stem>.jsonl`` (or ``<stem>-N.jsonl``) exclusively, owner-only where modes apply.
+
+    The timestamp in ``stem`` orders the files but is not unique: Windows clocks can tick every
+    15.6 ms, so two reviews in one tick get the same stamp. O_EXCL keeps an existing file (it
+    may hold labels) from being overwritten, and a counter picks the next free name.
+    """
+    attempt = 0
+    while True:
+        suffix = f"-{attempt}" if attempt else ""
+        path = directory / f"{stem}{suffix}.jsonl"
+        try:
+            return path, os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            attempt += 1
 
 
 class _Review:
@@ -473,12 +490,12 @@ class _Review:
     def write(self, directory: Path) -> Path:
         """Write a new file, never an existing one (it may hold labels); owner-only modes."""
         directory.mkdir(parents=True, exist_ok=True)
-        path = directory / f"corpus-review-{datetime.now(UTC):%Y%m%dT%H%M%S%fZ}.jsonl"
         sampled = [record for heap in self.sampled.values() for _, _, record in heap]
         ordered = sorted(
             [*self.full, *sampled], key=lambda r: (r["rule"], r["session"], r["timestamp"])
         )
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        stamp = f"{datetime.now(UTC):%Y%m%dT%H%M%S%fZ}"
+        path, descriptor = _create_new(directory, f"corpus-review-{stamp}")
         with open(descriptor, "w", encoding="utf-8", newline="\n") as handle:
             for record in ordered:
                 handle.write(emit.dumps_event(record) + "\n")

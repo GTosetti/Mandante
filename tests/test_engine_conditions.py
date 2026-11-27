@@ -79,6 +79,23 @@ def test_malformed_conditions_are_rejected(text: str, message: str) -> None:
         parse(text)
 
 
+# Whitespace pyparsing (and so pySigma) does not skip: a condition pasted from a web page with
+# non-breaking spaces must fail to load in mandante as it does in pySigma and `sigma check`.
+FOREIGN_WHITESPACE = ["\u00a0", "\u2003", "\u3000", "\u2028", "\u0085", "\v", "\f", "\x1c"]
+
+
+@pytest.mark.parametrize("space", FOREIGN_WHITESPACE)
+@pytest.mark.parametrize("template", ["a{s}and not b", "a and not b{s}", "{s}a and not b"])
+def test_only_pyparsing_whitespace_separates_tokens(space: str, template: str) -> None:
+    with pytest.raises(ValueError, match="unexpected character"):
+        parse(template.format(s=space))
+
+
+@pytest.mark.parametrize("space", [" ", "\t", "\r", "\n", "\r\n  "])
+def test_ascii_whitespace_separates_tokens(space: str) -> None:
+    assert parse(f"a{space}and{space}not b") == And((Ref("a"), Not(Ref("b"))))
+
+
 def test_nesting_depth_is_bounded() -> None:
     deep = "(" * 65 + "a" + ")" * 65
     with pytest.raises(ValueError, match="deeper than 64"):

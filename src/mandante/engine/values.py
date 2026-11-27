@@ -370,15 +370,22 @@ def translate_regex(pattern: str, *, ignorecase: bool, multiline: bool) -> str:
     """Python ``re`` source with the RE2 meaning of a pattern in Sigma's regex subset.
 
     The subset is the spec's ``. ^ $ * + ? {n,m} [..] [^..] | ()`` plus ``(?:``, lazy
-    quantifiers and escaped punctuation, ``\\n``, ``\\r``, ``\\t`` and ``\\xHH``. At most one
-    repetition may be unbounded, which keeps Python's backtracking polynomial (docs/engine.md).
-    Without ``m``, ``$`` becomes ``\\Z``: RE2's ``$`` does not match before a final newline.
+    quantifiers and escaped punctuation, ``\\n``, ``\\r``, ``\\t`` and ``\\xHH``. Two rules
+    keep Python's backtracking from exploding (docs/engine.md): at most one repetition may be
+    unbounded, and a group that contains ``|`` (directly or in a nested group) may not be
+    repeated more than once, because ``(a|a)+`` or ``(?:%[0-9a-f]{2}|[a-z%])+`` backtracks
+    exponentially. Without ``m``, ``$`` becomes ``\\Z``: RE2's ``$`` does not match before a
+    final newline.
     """
     out: list[str] = []
     unbounded = 0
+    # One flag per open group (the pattern itself first): does it contain an alternation?
+    alternations = [False]
+    repeated_alternation = False  # the atom just closed is a group with an alternation
     index, end = 0, len(pattern)
     while index < end:
         char = pattern[index]
+        closed_alternation, repeated_alternation = repeated_alternation, False
         if char == "\\":
             text, _, index = _escape(pattern, index)
             out.append(text)
@@ -389,10 +396,24 @@ def translate_regex(pattern: str, *, ignorecase: bool, multiline: bool) -> str:
             if pattern.startswith("(?", index) and not pattern.startswith("(?:", index):
                 raise ValueError("only ( and (?: groups are supported")
             group = "(?:" if pattern.startswith("(?:", index) else "("
+            alternations.append(False)
             out.append(group)
             index += len(group)
+        elif char == ")":
+            if len(alternations) > 1:
+                inner = alternations.pop()
+                alternations[-1] = alternations[-1] or inner
+                repeated_alternation = inner
+            out.append(char)
+            index += 1
+        elif char == "|":
+            alternations[-1] = True
+            out.append(char)
+            index += 1
         elif char in "*+?":
             unbounded += char != "?"
+            if char != "?":
+                _refuse_repeated_alternation(closed_alternation)
             out.append(char)
             index = _quantifier_suffix(pattern, index + 1, out)
         elif char == "{":
@@ -403,6 +424,9 @@ def translate_regex(pattern: str, *, ignorecase: bool, multiline: bool) -> str:
             if int(low) > MAX_REPEAT or (high and int(high) > MAX_REPEAT):
                 raise ValueError(f"repetition counts above {MAX_REPEAT} are not supported")
             unbounded += bool(comma) and not high
+            most = int(high) if high else (None if comma else int(low))
+            if most is None or most > 1:
+                _refuse_repeated_alternation(closed_alternation)
             out.append(braces.group())
             index = _quantifier_suffix(pattern, braces.end(), out)
         elif char == "$":
@@ -417,6 +441,14 @@ def translate_regex(pattern: str, *, ignorecase: bool, multiline: bool) -> str:
     if unbounded > 1:
         raise ValueError("at most one unbounded repetition (*, +, {n,}); bound the others")
     return "".join(out)
+
+
+def _refuse_repeated_alternation(alternation: bool) -> None:
+    if alternation:
+        raise ValueError(
+            "alternation inside a repeated group can backtrack exponentially; use a character"
+            " class, or list the alternatives as separate |re values"
+        )
 
 
 def _quantifier_suffix(pattern: str, index: int, out: list[str]) -> int:

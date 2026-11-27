@@ -69,11 +69,13 @@ def web(seconds: float, sequence: int, **fields: object) -> dict[str, object]:
     )
 
 
-def fired(runner: sigma.Engine, events: list[dict[str, object]]) -> list[tuple[str, int]]:
+def fired(
+    runner: sigma.Engine, events: list[dict[str, object]], *, pysigma_refires: bool = False
+) -> list[tuple[str, int]]:
     """(correlation name, event.sequence of the trigger) for every correlation alert."""
     return [
         (alert["rule"]["name"], alert["mandante"]["matched_event"][model.F_EVENT_SEQUENCE])
-        for alert in runner.run(events)
+        for alert in runner.run(events, pysigma_refires=pysigma_refires)
         if "correlation" in alert["mandante"]
     ]
 
@@ -158,9 +160,28 @@ def test_temporal_ordered_needs_the_listed_order() -> None:
     runner = engine(CRED, EGRESS, temporal(10, "temporal_ordered", rules))
     assert fired(runner, [cred(0, 0), egress(5, 1)]) == [("temporal_ordered", 1)]
     assert fired(runner, [egress(0, 0), cred(5, 1)]) == []
-    # Once the ordered run is in the window, every later match of either rule fires again.
+    # pySigma fires again on every later match of either rule once the ordered run is in the
+    # window; mandante alerts only on matches of the last rule, the step that completes it.
     events = [egress(0, 0), cred(5, 1), egress(9, 2), cred(12, 3)]
-    assert fired(runner, events) == [("temporal_ordered", 2), ("temporal_ordered", 3)]
+    assert fired(runner, events, pysigma_refires=True) == [
+        ("temporal_ordered", 2),
+        ("temporal_ordered", 3),
+    ]
+    assert fired(runner, events) == [("temporal_ordered", 2)]
+
+
+def test_an_ordered_correlation_alerts_on_every_completing_step_only() -> None:
+    """Read credentials, send, read another credential file: one alert, on the send."""
+    rules = ["ai_agent_test_cred", "ai_agent_test_egress"]
+    runner = engine(CRED, EGRESS, temporal(10, "temporal_ordered", rules))
+    events = [cred(0, 0), egress(2, 1), cred(4, 2), egress(6, 3)]
+    assert fired(runner, events) == [("temporal_ordered", 1), ("temporal_ordered", 3)]
+    alerted = [
+        alert["mandante"]["matched_event"][model.F_GEN_AI_TOOL_NAME]
+        for alert in runner.run(events[:3])
+        if "correlation" in alert["mandante"]
+    ]
+    assert alerted == ["Bash"]
 
 
 def test_temporal_ordered_forgets_a_start_that_left_the_window() -> None:

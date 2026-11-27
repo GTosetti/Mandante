@@ -233,6 +233,59 @@ def test_regex_rejects_nested_repetition_through_the_catalog_guard() -> None:
         values.Regex("(a+){2}", flags=frozenset())
 
 
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "(a|a)+x",
+        "(a|a){1,64}x",
+        "(a|a){2}x",
+        "(?:a|aa)*x",
+        "((a|a)b)+",
+        "^(?:%[0-9a-fA-F]{2}|[a-zA-Z0-9%._-])+$",
+    ],
+)
+def test_alternation_inside_a_repeated_group_is_refused(pattern: str) -> None:
+    """(a|a)+ backtracks exponentially in Python re although it has one unbounded repetition."""
+    with pytest.raises(ValueError, match="alternation inside a repeated group"):
+        values.Regex(pattern, flags=frozenset())
+
+
+@pytest.mark.parametrize("pattern", ["(a|b)?x", "(a|b){1}x", "(?:ab)+x", "(a|b)c+", "x|y+"])
+def test_alternation_that_is_not_repeated_is_accepted(pattern: str) -> None:
+    assert values.Regex(pattern, flags=frozenset())
+
+
+@pytest.mark.parametrize(
+    ("pattern", "unit"),
+    [
+        ("[a-zA-Z0-9%._-]+$", "%41"),
+        ("(?:ab)+x", "ab"),
+        ("^a{1,1000}b", "a"),
+        ("(a|b)c+d", "ac"),
+    ],
+)
+def test_accepted_regexes_stay_polynomial_on_hostile_input(pattern: str, unit: str) -> None:
+    """Quadrupling a hostile field must cost far less than an exponential pattern would.
+
+    An accepted pattern is at most quadratic here (one unbounded repetition): 4x the input
+    costs about 16x. 64x is the ceiling, well under what any exponential blowup reaches.
+    """
+    matcher = values.Regex(pattern, flags=frozenset())
+
+    def seconds(count: int) -> float:
+        text = unit * count + " "
+        best = float("inf")
+        for _ in range(3):
+            started = time.perf_counter()
+            matcher(text)
+            best = min(best, time.perf_counter() - started)
+        return best
+
+    small, large = seconds(500), seconds(2000)
+    assert large < 1.0
+    assert large < max(small, 0.0005) * 64
+
+
 def test_regex_search_semantics() -> None:
     assert not values.Regex(r"\.sh$", flags=frozenset())("deploy.sh\n")
     assert values.Regex(r"\.sh$", flags=frozenset())("deploy.sh")

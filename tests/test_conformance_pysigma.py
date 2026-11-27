@@ -207,7 +207,8 @@ class Comparison:
                 if isinstance(match.rule, SigmaCorrelationRule):
                     theirs[(match.rule.name, index)] += 1
         ours: Counter[tuple[str, int]] = Counter()
-        for alert in self.engine.run(self.events[index] for index in clean):
+        events = (self.events[index] for index in clean)
+        for alert in self.engine.run(events, pysigma_refires=True):
             mandante_fields = alert["mandante"]
             if "correlation" in mandante_fields:
                 trigger = mandante_fields["matched_event"][model.F_EVENT_SEQUENCE]
@@ -294,3 +295,49 @@ _FIXTURES: dict[str, Callable[[], tuple[dict[str, object], ...]]] = {
 @pytest.mark.parametrize("rule_set", sorted(RULE_SETS))
 def test_fixture_events_agree_with_pysigma(rule_set: str, fixtures: str) -> None:
     _assert_agree(Comparison(_rule_files(rule_set), _numbered(_FIXTURES[fixtures]())))
+
+
+# --- Load parity --------------------------------------------------------------------------------
+
+_LOAD_RULE = """
+title: Load parity probe
+id: 9b0c6f8e-6a8f-4f3e-9a51-7d6f1d0c0a01
+name: load_parity_probe
+date: 2026-11-26
+level: low
+logsource: {{product: ai_coding_agent, category: agent_tool_call}}
+detection:
+    sel:
+        gen_ai.tool.name: Bash
+    filter:
+        mandante.provenance.untrusted: true
+    condition: "sel{space}and not filter"
+mandante:
+    rule_id: MDT-939
+    wazuh_id: 190939
+    mitigation: {{action: t, residual_gap: t, detect: t}}
+"""
+
+
+def _pysigma_parses(text: str) -> bool:
+    """Whether pySigma parses the rule's conditions (from_yaml alone parses them lazily)."""
+    try:
+        collection = SigmaCollection.from_yaml(text, collect_errors=False)
+        for rule in collection.rules:
+            for parsed in rule.detection.parsed_condition:
+                parsed.parse()
+    except Exception:  # noqa: BLE001 - any pySigma error means "does not load"
+        return False
+    return True
+
+
+@pytest.mark.parametrize("space", [" ", "\\t", "\\u00a0", "\\u2003", "\\v", "\\x1c", "\\u2028"])
+def test_a_condition_loads_in_mandante_exactly_when_it_loads_in_pysigma(space: str) -> None:
+    text = _LOAD_RULE.format(space=space)
+    try:
+        sigma.RuleSet.parse([("probe.yml", text)])
+    except sigma.RuleError:
+        loads = False
+    else:
+        loads = True
+    assert loads == _pysigma_parses(text)
