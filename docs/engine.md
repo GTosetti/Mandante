@@ -20,7 +20,8 @@ that property for every test rule and every packaged rule.
 
 - **Age and churn.** `sigma.matching` first shipped in pySigma 2.1.0 on 2026-11-09, 17 days
   before this engine was written, and matching-related advisories (a ReDoS among them) were
-  fixed in 2.1.1 and 2.1.2 (research notes, `standards.md` section 2).
+  fixed in 2.1.1 and 2.1.2 (pySigma 2.1.1 and 2.1.2 release notes and GitHub security
+  advisories).
 - **Weight.** pySigma 2.1.2 pulls in 14 packages (counted from its installed metadata):
   certifi, charset-normalizer, diskcache-community, google-re2, idna, jinja2, jq, markupsafe,
   packaging, pyparsing, pyyaml, requests, types-pyyaml and urllib3, including native
@@ -161,7 +162,10 @@ mandante implements the same behavior, so the engines cannot disagree on it.
 16. **Conditions.** Operators are lower-case keywords (`conditions.py:334`); `1`, `any` and
     `all` are quantifiers (`conditions.py:323`); `them` and patterns without a leading `_` skip
     `_`-prefixed detections (`conditions.py:255, 271`); the pipe syntax is rejected
-    (`conditions.py:371`). *Agrees*, except that `any of` is refused (not in the spec).
+    (`conditions.py:371`). Only pyparsing's default whitespace (space, tab, CR, LF) separates
+    tokens; a non-breaking or other Unicode space, or `\v`, `\f`, `\x1c`, fails the load in
+    both engines (`test_a_condition_loads_in_mandante_exactly_when_it_loads_in_pysigma`).
+    *Agrees*, except that `any of` is refused (not in the spec).
 17. **YAML.** `SigmaCollection.from_yaml` uses `yaml.safe_load_all` (`collection.py:282`):
     YAML 1.1, where a plain `yes` is a boolean, `2026-11-26` is a date and duplicate keys keep
     the last value (duplicates are refused only by `SigmaRule.from_yaml`, `rule/base.py:23-31,
@@ -182,7 +186,11 @@ mandante implements the same behavior, so the engines cannot disagree on it.
     number of rules, `correlations.py:730-733`); `temporal_ordered` walks the window in time
     order for the listed sequence (`correlation_matcher.py:316`). Every incoming match
     re-evaluates its group, so a correlation fires again on each later match while its
-    condition holds. Group keys come from `data.get` (`correlation_matcher.py:70`) and a list
+    condition holds, including, for `temporal_ordered`, a later match of its *first* rule.
+    mandante matches the same way but raises a `temporal_ordered` alert only on a match of
+    the correlation's last rule, so `matched_event` is always the step that completes the
+    sequence (a second credential read after an egress is not "credentials then egress");
+    the differential test compares every firing (`Engine.run(..., pysigma_refires=True)`). Group keys come from `data.get` (`correlation_matcher.py:70`) and a list
     value crashes the state dict with `TypeError: unhashable type`. Timespans accept `w`, `M`
     and `y` (`correlations.py:372`); the condition takes exactly one operator
     (`correlations.py:123`); `generate` is read inside `correlation:` (`correlations.py:625`)
@@ -228,10 +236,15 @@ quantifiers, escaped ASCII punctuation, `\n`, `\r`, `\t` and `\xHH` (not `\x00`)
 operations, repetition counts above 1,000), and applies the Turkish-I rules above when `i` is
 set. The result then passes the catalog's backtracking guard (`catalog.compile_guarded`: no
 group repeated more than once that contains a variable-length repetition, no backreferences
-or lookaround), and at most one repetition may be unbounded. Python's `re` still backtracks,
-so an accepted pattern can take time polynomial in the field length: quadratic with one
-unbounded repetition, more with large bounded ones (command lines are capped at 8,192
-characters). Wildcards and `contains` are linear; prefer them, and use `|re` only when they
+or lookaround), at most one repetition may be unbounded, and no group that contains `|`
+(directly or in a nested group) may be repeated more than once: `(a|a)+x` or
+`(?:%[0-9a-f]{2}|[a-z%._-])+` backtrack exponentially in Python's `re` (about 40 hostile
+characters take hours), so they are refused with a pointer to a character class or to
+separate `|re` values. Python's `re` still backtracks, so an accepted pattern can take time
+polynomial in the field length: quadratic with one unbounded repetition, of higher degree with
+several large bounded ones (command lines are capped at 8,192 characters).
+`test_accepted_regexes_stay_polynomial_on_hostile_input` times accepted shapes on hostile
+fields. Wildcards and `contains` are linear; prefer them, and use `|re` only when they
 cannot express the rule.
 
 ## Correlations in mandante
@@ -282,8 +295,8 @@ skips, without it):
   variants: as written, case-swapped, with a trailing newline, with a leading newline,
   retyped (numbers as text, digit strings as numbers, lists as text, text as one-element
   lists) and thinned (every other field removed): 402 events. Events produced from the
-  committed transcript and hook fixtures are added by a separate test when those fixtures
-  and adapters exist.
+  committed transcript fixtures (`tests/data/transcripts`) and hook fixtures
+  (`tests/data/hooks`) are compared by `test_fixture_events_agree_with_pysigma`.
 - **Base rules** are compared rule by rule and event by event, each rule in its own
   `SigmaMatcher`, so one rule's `TypeError` (behavior 8) cannot hide another's result.
 - **Correlations** are compared as multisets of (correlation, triggering event): pySigma is

@@ -19,7 +19,7 @@ high 12.
 | MDT-006 | 100406 | high | `ai_agent_sensitive_action_from_untrusted_input` | Sensitive tool call whose argument came from untrusted content, not from the human | T1698 | AML.T0051.001, AML.T0053 |
 | MDT-007 | 100407 | high | `ai_agent_secret_in_egress` | Network egress whose URL or arguments contain a secret | T1567, T1700 | AML.T0086 |
 | MDT-008 | 100408 | high | `ai_agent_destructive_command` | Recursive wipe, disk format, bulk cloud deletion, force push to main | T1485 | AML.T0101 |
-| MDT-009 | 100409 | high | `ai_agent_defense_evasion` | History or log clearing, Defender weakening, deletion of agent or mandante logs | T1070.003, T1070.004, T1690, T1685 | AML.T0138 |
+| MDT-009 | 100409 | high | `ai_agent_defense_evasion` | History or log clearing, Defender weakening, deletion of agent or mandante logs | T1070.003, T1070.004, T1690, T1685, T1685.005, T1685.001 | AML.T0138 |
 | MDT-010 | 100410 | medium | `ai_agent_persistence_outside_agent` | Shell profile, Startup folder, cron, scheduled task, Run key, systemd or launchd writes | T1546.004, T1546.013, T1547.001, T1053.003, T1053.005, T1543.002, T1543.001 | AML.T0053, AML.T0142 |
 | MDT-011 | 100411 | informational | `ai_agent_network_egress` | Helper: any network egress tool call | none | none |
 | MDT-012 | 100412 | informational | `ai_agent_untrusted_content_seen` | Helper: any untrusted content load | none | none |
@@ -40,10 +40,10 @@ analyst fields `mandante.mitigation.action`, `residual_gap` and `detect`. In sho
 |---|---|---|
 | MDT-001 | Intended use in a disposable container or VM; developers who run this way by habit | No visibility into who launched the agent; other permissive modes do not fire |
 | MDT-002 | A human asks the agent to run an official install script; README one-line installers | Download and execution in separate tool calls; commands the classifier cannot parse |
-| MDT-003 | Debugging cloud, SSH or registry authentication on request; tools reading their own config | Credentials read by scripts or child processes; paths outside the catalog |
-| MDT-004 | A human asks for an MCP server, hook or permission rule; editor settings that contain a key word | Configuration written by shell commands has no excerpt (MDT-013 still fires); keys past 4,096 characters |
+| MDT-003 | Debugging cloud, SSH or registry authentication on request; tools reading their own config | Credentials read by scripts or child processes; paths outside the catalog; a directory computed at run time (`cd "$(dirname ...)"`) or held in a variable from an earlier call; Windows 8.3 names, junctions and links |
+| MDT-004 | A human asks for an MCP server, hook or permission rule; editor settings that contain a key word | Configuration written by shell redirects or in-place editors has no excerpt (MDT-013 still fires); an Edit's excerpt is only its replacement text, so an edit inside an existing block that repeats none of the key words is missed (MDT-013 still fires); removals (an Edit deleting a hooks block, `rm`/`mv` of the file) fire MDT-013, and MDT-006 when the path came from untrusted content; keys past 4,096 characters |
 | MDT-005 | Security research and test fixtures about injection; right-to-left text, emoji joiners | Plain-language injections without markers; exposure, not compromise |
-| MDT-006 | Following a trusted project's README without the human naming the URL or path; coincidental matches in earlier output | Paraphrase and encoding defeat exact attribution; an attacker who writes the prompt is `human` |
+| MDT-006 | Following a trusted project's README without the human naming the URL or path; coincidental matches in earlier output | Paraphrase and encoding defeat exact attribution; an attacker who writes the prompt is `human`; content only the transcript records (`CLAUDE.md`, `@file`, skill bodies) is a source in transcript mode only; a URL on a host the human named that no page spells exactly is `human` |
 | MDT-007 | A token the human pasted into the prompt; fixtures with realistic token formats | Secrets passed by file, environment variable or encoding |
 | MDT-008 | Requested cleanup of disposable cloud resources; force pushes to a personal repository | Destruction through APIs, MCP tools or scripts the agent runs |
 | MDT-009 | Clearing history that holds a pasted secret; local log resets | Evidence deleted before forwarding; tampering through APIs or a GUI |
@@ -60,13 +60,18 @@ MDT-102 is what time-order correlation can do without value-level provenance: "u
 content was loaded, then something sensitive happened, in the same session". It is the logic of
 Invariant's followed-by operator, Numbat's session sequences and joins of agent telemetry with
 EDR events. MDT-006 fires on the same sensitive class set but only when an argument of the
-sensitive call was found in untrusted content and not in the human's prompt.
+sensitive call was found in untrusted content and that argument was not in the human's prompt
+(another argument the human did name does not cover it: the verdict is then `mixed`, still
+untrusted). The two also differ in reach: MDT-102 joins within 10 minutes, while MDT-006 looks
+back over the whole timeline.
 
 Both rules run on the same data so the difference can be measured (design section 9.4): firing
 counts of MDT-006 against MDT-102 on the benign corpus, and per scenario in the coverage
 matrix. Nearly every session reads untrusted content (files, command output) before acting, so
 MDT-102 is expected to fire on most sessions that do anything sensitive. MDT-102 is low and is
-not meant to be deployed as an alert. Results go to [measurements.md](measurements.md).
+not meant to be deployed as an alert. The corpus comparison has not been published yet; it is
+produced by `mandante measure corpus` (aggregates only) and will be committed as
+`docs/measurements.md`.
 
 ## Helper rules
 
@@ -76,9 +81,11 @@ and are tagged `detection.threat-hunting`.
 
 ## Mapping against ATT&CK v20.1 and ATLAS 2026.10
 
+Technique ids and names are MITRE's; see [NOTICE](../NOTICE) for attribution.
+
 Every id, name and tactic was checked against MITRE's own data files with
 [`scripts/check_tags.py`](../scripts/check_tags.py); the output is in
-[evidence/tag-check.txt](evidence/tag-check.txt) (32 ATT&CK and 18 ATLAS references, no
+[evidence/tag-check.txt](evidence/tag-check.txt) (34 ATT&CK and 18 ATLAS references, no
 problems). Sub-technique names are written "Parent: Sub", the way MITRE titles them. All ids
 proposed in design section 14 exist, are neither revoked nor deprecated, and keep their
 tactics. These changes were made to the proposal:
@@ -91,7 +98,15 @@ tactics. These changes were made to the proposal:
   agent sends data with its own tools to an endpoint the attacker named, which is what T1700
   (new in v20) describes; there is no C2 channel.
 - MDT-009 adds T1690 Prevent Command History Logging, the v19 successor of the revoked
-  T1562.003, which the class's history-disabling clause matches.
+  T1562.003, which the class's history-disabling clause matches; T1685.005 Clear Windows Event
+  Logs (successor of the revoked T1070.001) and T1685.001 Disable or Modify Windows Event Log
+  (successor of T1562.002) for the `wevtutil cl` / `Clear-EventLog` and `auditpol /clear`
+  clauses. T1685 stays for the Defender clauses.
+- MDT-007 and MDT-101 keep T1567 Exfiltration Over Web Service next to T1700: T1700's own
+  description names Exfiltration Over Web Service as the companion technique, and agent
+  exfiltration commonly targets legitimate services (webhooks, paste sites, repositories).
+  T1048 is not used because it is defined relative to a C2 channel, which an agent-driven
+  exfiltration does not have.
 - MDT-010 adds T1546.013 PowerShell Profile, T1053.003 Cron and T1543.001 Launch Agent for the
   class's PowerShell profile, crontab and launchd clauses, and AML.T0142 Event Triggered
   Execution next to AML.T0053.
@@ -132,4 +147,9 @@ built so that the reported rule is the matching Sigma rule with the highest leve
 in a fixed order, and correlations differ from Sigma in a few documented ways. Both are
 described in [the Wazuh README](../integrations/wazuh/README.md#how-the-wazuh-rules-differ-from-sigma).
 In pySigma's matcher a correlation fires again on every later qualifying event inside its
-window; Wazuh does not reuse a seed event.
+window, even on a later match of a `temporal_ordered` correlation's first rule. mandante's
+matching is pySigma's, but it raises a `temporal_ordered` alert only on a match of the last
+rule, so `matched_event` is always the completing step and the corpus counts of MDT-101 and
+MDT-102 are completing events (one per sensitive call or egress, never a content load).
+Wazuh does not reuse a seed event, and a used seed hides older seeds of other sessions;
+a credential read Wazuh reported as MDT-006 seeds no MDT-101 (see the Wazuh README).

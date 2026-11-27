@@ -22,7 +22,7 @@ WORKFLOW = ROOT / ".github" / "workflows" / "test.yml"
 EVENT_SCHEMA_DOC = ROOT / "docs" / "event-schema.md"
 RULES_DOC = ROOT / "docs" / "rules.md"
 
-HOOK_COMMAND = "python -m mandante hook"
+HOOK_COMMAND = "python -I -m mandante hook"
 HOOK_EVENTS = {
     "SessionStart",
     "UserPromptSubmit",

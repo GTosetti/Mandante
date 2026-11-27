@@ -113,7 +113,7 @@ session identifier: OTel warns against using a hash of request content as
 | `process.command_line` | keyword | shell tools: the command as requested, at most 8,192 characters | ECS |
 | `process.name` | keyword | shell tools: the command's first word, when it can be parsed | ECS |
 | `file.path` | keyword | file tools: the target path, normalized | ECS |
-| `mandante.file.content_excerpt` | text | Write and Edit: start of the new content, at most 4,096 characters | custom |
+| `mandante.file.content_excerpt` | text | Write: start of the new content; Edit and MultiEdit: start of the replacement text (`new_string`), not of the resulting file; at most 4,096 characters, catalog secrets redacted before the cut | custom |
 | `url.full` | keyword | WebFetch: the URL, normalized | ECS |
 | `url.domain` | keyword | WebFetch: the URL's host | ECS |
 | `mandante.search.query` | keyword | WebSearch: the query | custom |
@@ -123,7 +123,7 @@ session identifier: OTel warns against using a hash of request content as
 | `mandante.indicators.ips` | keyword array | dotted IPv4 addresses (not version strings) | custom |
 | `mandante.indicators.paths` | keyword array | absolute and `~`-relative paths, normalized | custom |
 | `mandante.indicators.packages` | keyword array | package names, only for `package_install` sinks | custom |
-| `mandante.indicators.literals` | keyword array | quoted strings or tokens of 24 or more characters with Shannon entropy of at least 3.5 | custom |
+| `mandante.indicators.literals` | keyword array | fingerprints (`sha256:` and 16 hex digits of the value's SHA-256) of quoted strings or tokens of 24 or more characters with Shannon entropy of at least 3.5; the value itself is never written, here or in `mandante.provenance.*` | custom |
 | `mandante.provenance.*` | | [provenance fields](#provenance-fields) | custom |
 
 `process.*` describes the command the agent *asked* to run, parsed from the tool input. It is
@@ -165,9 +165,11 @@ On `tool_call` events. How they are computed is in [provenance.md](provenance.md
 | `mandante.provenance.source.ref` | keyword | primary source: URL fetched, normalized path read, or `prompt` |
 | `mandante.provenance.source.sequence` | long | primary source: its `event.sequence` |
 | `mandante.provenance.source.match` | keyword | `exact`, or `domain` when only a non-ubiquitous host matched |
-| `mandante.provenance.source.indicator` | keyword | the indicator that matched, sanitized |
+| `mandante.provenance.source.indicator` | keyword | the indicator that matched, sanitized (a literal as its `sha256:` fingerprint) |
 | `mandante.provenance.chain` | keyword (JSON text) | up to 10 matches, primary first; each entry has the seven `source` keys above plus `kind` (indicator kind), `attribution` (`human`, `untrusted`, `delegated` or `unattributed`) and `via` |
 | `mandante.provenance.human_directed` | keyword array | up to 10 indicators found in a human prompt |
+| `mandante.provenance.skip_reason` | keyword | hook mode, with verdict `skipped`: `budget` (the 2 s budget ran out), `salt` (the install's salt is unreadable) or `error` (an analysis step failed; see `sensor-errors.log`) |
+| `mandante.provenance.state_truncated` | boolean | hook mode: `true` when the session's state file was past 32 MiB and only its tail (plus every prompt) was searched |
 
 ## Enumerations
 
@@ -198,8 +200,8 @@ Values of `mandante.content.class`, `mandante.provenance.classes` and the `class
 |---|---|---|
 | `human` | a prompt the person typed (`UserPromptSubmit` in hook mode) | yes |
 | `delegated` | the first prompt of a subagent, written by the parent agent | resolved through the parent session |
-| `system` | meta messages, task notifications, peer messages | reported, never `untrusted` |
-| `instructions` | `CLAUDE.md` and other `nested_memory`, skills, slash commands | no |
+| `system` | meta messages (built-in command expansions such as `/init`), task notifications, peer messages | reported, never `untrusted` |
+| `instructions` | `CLAUDE.md` and other `nested_memory`; Skill and SlashCommand results; skill bodies and custom slash-command expansions delivered as meta messages | no |
 | `workspace_file` | Read, Grep and Glob results inside the workspace; `@file` attachments | no |
 | `external_file` | Read results outside the workspace | no |
 | `web` | WebFetch and WebSearch results | no |
@@ -212,13 +214,13 @@ Values of `mandante.content.class`, `mandante.provenance.classes` and the `class
 
 | Verdict | Meaning |
 |---|---|
-| `untrusted` | an indicator was found in untrusted content, and no indicator of the same kind came from the human |
+| `untrusted` | an indicator was found in untrusted content and none came from the human (a value the human named stays human-directed even when a page repeats it) |
 | `human` | indicators came from the human, none from untrusted content |
-| `mixed` | human-directed and untrusted-derived indicators, of different kinds |
+| `mixed` | human-directed and untrusted-derived indicators, of any kinds; a value the human named never covers another value next to it |
 | `delegated` | the indicators came only from a subagent's delegated prompt and could not be resolved further |
 | `unattributed` | the call has specific indicators, but none appeared in earlier content |
 | `none` | the call has no specific indicators (`npm run build`) |
-| `skipped` | hook mode only: the sensor ran out of its time budget and emitted the event without provenance |
+| `skipped` | hook mode only: the sensor could not attribute (time budget, unreadable salt, or a failed step; see `mandante.provenance.skip_reason`) and emitted the event without provenance |
 
 ### Injection markers
 

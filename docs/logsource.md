@@ -49,7 +49,7 @@ rules use these fields:
 | `event.action` | keyword | the six actions above | routing, MDT-001 |
 | `mandante.permission_mode` | keyword | `default`, `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions` | MDT-001 |
 | `mandante.sink.classes` | array of keyword | the 11 sink classes of design section 6.3 | MDT-002 to 004, 006 to 011, 013 |
-| `mandante.file.content_excerpt` | text, up to 4,096 characters | new content of a Write or Edit | MDT-004 |
+| `mandante.file.content_excerpt` | text, up to 4,096 characters | new content of a Write; replacement text (`new_string`) of an Edit or MultiEdit, not the resulting file | MDT-004 |
 | `mandante.provenance.untrusted` | boolean | | MDT-006 |
 | `mandante.content.class` | keyword | the 11 source classes of design section 7.1 | MDT-005, MDT-012 |
 | `mandante.content.markers` | array of keyword | the 8 marker ids of design section 6.4 | MDT-005 |

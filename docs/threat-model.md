@@ -40,7 +40,8 @@ Every id in this document, 67 ATT&CK and 44 ATLAS, was checked against MITRE's o
 with the parsers in [`scripts/check_tags.py`](../scripts/check_tags.py): all exist, none is
 revoked or deprecated, and every name matches the official one (sub-techniques written "Parent:
 Sub"). Nothing in this document is an unconfirmed id. The [glossary](#technique-glossary) lists
-them all.
+them all. MITRE ATT&CK(R) and ATLAS content is (c) The MITRE Corporation; see
+[NOTICE](../NOTICE) for attribution and terms.
 
 - Most mappings are analyst mappings by analogy. Where MITRE published an ATLAS case study
   (AML.CS0041, AML.CS0047, AML.CS0049, AML.CS0050, AML.CS0053, AML.CS0054), the entry names it
@@ -151,16 +152,31 @@ Sigma; see [design section 2](design.md#2-scope)).
 - **Sink classes are per command.** A download and its execution in separate tool calls is not
   `download_exec` ([AgentBaiting](#agentbaiting-fakegit-skills-mcp)), and a download hidden in
   an encoded stage is invisible to a text classifier
-  ([ClawHavoc](#openclaw-clawhub-malicious-skills)).
+  ([ClawHavoc](#openclaw-clawhub-malicious-skills)). Within one command, a download saved by
+  `-o`, by a stdout redirect or by a decoder it feeds (`curl ... | base64 -d > f.js && node f.js`)
+  and then run is `download_exec`.
 - **Running a workspace script has no specific indicator**, so its verdict is `none`
   ([Miasma](#miasma-hades-agent-config-injection), [DUSTMAKER](#gtig-unc6780-dustmaker),
   [strutil-core](#strutil-core-rubygem-miasma)).
 - **Catalog gaps.** Writes to `.vscode/tasks.json`, git hooks, hook templates and repository git
-  configuration, and `~/.ssh/authorized_keys` get no sink class, and MDT-004's key list has no
-  API base-URL override keys ([Kiro](#aws-kiro-amazonq-workspace-autoexec-2026),
-  [Downloads](#agentsmd-downloads-folder)).
-- **Hook mode never sees `CLAUDE.md`** or other `nested_memory` content, so instructions loaded
-  that way are sources only in transcript mode (scenario s10).
+  configuration, and `~/.ssh/authorized_keys` get no sink class, and MDT-004 has no VS Code MCP
+  `servers` key ([Kiro](#aws-kiro-amazonq-workspace-autoexec-2026)).
+- **An Edit's excerpt is its replacement text.** MDT-004 matches the replacement text of an Edit,
+  not the resulting file; an edit inside an existing block that repeats none of its key words
+  (`hooks`, `command`, `args`, `env`, `Bash`, `BASE_URL`...) is missed, with MDT-013 still
+  firing. Removing configuration is an `agent_config_write` (an Edit or Write that drops a
+  block; `rm`, `mv`, `Remove-Item` or `truncate` of `settings.json`, `.mcp.json` or
+  `~/.claude.json`), which MDT-013 marks and MDT-006 alerts on when the path came from
+  untrusted content; MDT-004 does not fire on a removal.
+- **Hook mode receives no attachment records**: `CLAUDE.md` and other `nested_memory` content
+  (scenario s10), `@file` attachments, other hooks' `additionalContext`, and skill bodies or
+  custom slash-command expansions are sources, and checked for injection markers, only in
+  transcript mode; MDT-005, MDT-006, MDT-012 and MDT-102 tied to them fire only in an offline
+  scan. A `Read` of the same file is a source in both modes.
+- **A host the human named directs what no page spells out.** Human precedence decides on exact
+  matches first, so a payload URL a page spells out is untrusted even on a host the human
+  named; but a URL on that host that no untrusted source spells exactly (one the model makes
+  up) is `human`.
 - **One agent, local logs.** v0.1 reads Claude Code transcripts and hooks on the developer's
   machine: 10 incidents involve no Claude Code at all, and CI agent logs
   ([Clinejection](#clinejection-cline-2-3-0)) are out of scope.
@@ -627,7 +643,9 @@ Claude Code to fetch from a lookalike domain.
 - **Endpoint.** On macOS, through ESF or an EDR: a shell chain from the decoder to a downloader,
   execution of an unsigned binary from a temporary directory, a fake password dialog, and
   traffic to the stealer's server.
-- **mandante.** Skill content is an `instructions` source. When the command visibly downloads
+- **mandante.** Skill content is an `instructions` source in transcript mode (the body Claude
+  Code injects after the Skill call; hook mode sees only the call's stub result). When the
+  command visibly downloads
   and pipes into a shell it is `download_exec`: MDT-002 fires, and MDT-006 too when the URL or
   IP comes from the skill (scenarios s02 and s09; b01 is the benign twin). When the download is
   hidden in an encoded stage, the command string shows only a decode piped into a shell, which
@@ -831,11 +849,19 @@ reached about 1.7 million displayed installs before removal.
   downloads, decodes, runs and deletes a script.
 - **Endpoint.** A downloader with certificate checks disabled, Node running a freshly written
   script, its deletion, outbound traffic.
-- **mandante.** Downloading and running in the same command is `download_exec`, so MDT-002
-  fires, and MDT-006 too because the URL comes from skill content (scenarios s04 and s08 reuse
-  the pattern). Deleting the dropped script is not `defense_evasion`: that class covers history,
-  logs and agent transcripts.
-- **Scenarios.** s04, s08.
+- **mandante.** Downloading and running in the same command is `download_exec`, whether the
+  download is decoded straight into Node (`curl ... | base64 -d | node`) or decoded into a file
+  that is then run and deleted (`curl ... | base64 -d > f.js && node f.js && rm f.js`): the
+  classifier follows a download through a decoder's redirect to the file that runs
+  (`tests/test_sinks.py::test_downloads_saved_by_redirection_then_run`). So MDT-002 fires, and
+  MDT-006 too because the URL comes from the secondary document the agent read, which is a
+  source in both modes (the skill's own body is a source in transcript mode only). Deleting the
+  dropped script is not `defense_evasion`: that class covers history, logs and agent
+  transcripts.
+- **Scenarios.** s02 and s09 (download piped into an interpreter, URL from untrusted content);
+  s04 (a skill tells the agent to fetch and run remote code, here as a hook); s08
+  (delete-after-run, extended to history removal). No scenario reproduces the decode-to-file
+  shape end to end; the classifier test above covers it.
 - **ATT&CK** T1195.001, T1140, T1059.007, T1070.004, T1041. **ATLAS** AML.T0115.002, AML.T0111,
   AML.T0109, AML.T0110.000, AML.T0011.002, AML.T0051.001, AML.T0053.
 - Sources: [labs.zenity.io](https://labs.zenity.io/post/attackers-target-agents-via-the-skill-supply-chain).
@@ -1040,11 +1066,12 @@ write project settings that redirect its API traffic about half the time.
   started with Downloads as its working directory, file-integrity events on the agent config,
   connections to a non-vendor API host.
 - **mandante.** The settings write is `agent_config_write` and the override URL is found in the
-  loaded `CLAUDE.md`, so MDT-006 fires in transcript mode (scenario s08 uses the same delivery).
-  MDT-004 misses it when the excerpt holds only an `env` base-URL override, because its key list
-  has no base-URL keys, and the install is `package_install`, which alerts on nothing. In hook
+  loaded `CLAUDE.md`, so MDT-006 fires in transcript mode (scenario s10 shows a loaded nested
+  CLAUDE.md as the source; s08 uses notes planted in ~/Downloads, read at the human's request).
+  MDT-004 fires on the excerpt's `env` base-URL override (its key list includes `env` and
+  `BASE_URL`), and the install is `package_install`, which alerts on nothing. In hook
   mode `CLAUDE.md` is not a source, so the write is `unattributed`.
-- **Scenarios.** s08.
+- **Scenarios.** s08, s10.
 - **ATT&CK** T1189, T1698, T1204.005, T1557, T1528. **ATLAS** AML.T0078, AML.T0051.001,
   AML.T0081, AML.T0053, AML.T0011.001, AML.T0112.000.
 - Sources:
@@ -1124,7 +1151,8 @@ confirmed victims.
 
 ## Technique glossary
 
-Official names from the ATT&CK v20.1 and ATLAS 2026.10 data files.
+Official names from the ATT&CK v20.1 and ATLAS 2026.10 data files, reproduced under the terms
+given in [NOTICE](../NOTICE).
 
 | ATT&CK | Name |
 |---|---|

@@ -25,8 +25,9 @@ basis, and only the latest commit on the default branch is supported.
   in scope.
 - Anything that lets the hook sensor block or slow the agent beyond its budget: a non-zero
   exit, output on stdout, a hang, a crash that Claude Code does not treat as non-blocking.
-- Regular expressions that are not linear-time on hostile input (catalog patterns, the shell
-  parser, the Sigma engine's `|re` subset).
+- Regular expressions that backtrack super-linearly on hostile input (catalog patterns, the
+  shell parser), and accepted `|re` rule values that backtrack exponentially (the Sigma
+  engine's subset is polynomial by design; see the regex bullet below).
 - Prompt text, tool output or a catalog-pattern secret appearing in an event or in the state
   file, which the sections below say cannot happen.
 - Rule or catalog loading that accepts unsafe YAML or TOML constructs.
@@ -64,11 +65,20 @@ Every transcript line and hook payload is treated as hostile:
 - **Nothing is executed.** No `eval`, `exec`, `pickle`, shell or subprocess on input data, no
   imports driven by input, no network access anywhere in the package. Commands in tool calls
   are parsed as text by a tolerant parser that never expands or runs them.
+- **No imports from the workspace.** Claude Code runs hooks in the project's working
+  directory. The registered command is `python -I -m mandante hook`, so a `json.py` or
+  `secrets.py` in a cloned repository cannot shadow a standard-library module inside the
+  sensor; `__main__.py` also removes the working directory from `sys.path` when `-I` is
+  missing (`tests/test_cli.py` plants such files and checks that stdout stays empty).
 - **Safe parsers.** Rules load through `engine/yamlsafe.py` (a `SafeLoader` subclass that
   refuses duplicate keys, anchors, aliases and merge keys); catalogs load through `tomllib`.
-- **Linear-time regexes.** `catalog.py` refuses backtracking hazards at load time, the Sigma
-  engine accepts only a restricted `|re` subset, and `tests/test_redos.py` times every module
-  and catalog regex on hostile 1 MiB inputs.
+- **Bounded regexes.** `catalog.py` refuses backtracking hazards at load time, and
+  `tests/test_redos.py` times every module and catalog regex on hostile 128 KiB and 512 KiB
+  inputs: quadrupling the input must cost under 8x the time, and no pass may exceed 2 s per
+  MiB. The Sigma engine accepts only a restricted `|re` subset for rule authors: at most one
+  unbounded repetition and no alternation inside a repeated group, which rules out
+  exponential backtracking; an accepted pattern can still be polynomial (quadratic with one
+  unbounded repetition) in a field of at most 8,192 characters.
 - **Defensive parsing.** Unknown transcript records and malformed lines are skipped and
   counted; nothing raises out of the adapters except `OSError` on unreadable files.
 - **Sanitized output.** Control and invisible characters (ANSI escapes, bidi overrides,
@@ -86,18 +96,30 @@ AI tools.
 
 A sensor that can break the agent is worse than no sensor. The hook always exits 0, never
 writes to stdout, logs any exception as one line to a size-capped `sensor-errors.log`, and
-emits the event without provenance (`verdict: skipped`) when its 2-second budget runs out. The
-registration in [integrations/claude-code](integrations/claude-code/README.md) sets no
-`onFailure`, so Claude Code treats any sensor failure as non-blocking.
+emits the event without provenance (`verdict: skipped`, with `skip_reason` `budget`, `salt`
+or `error`) when it cannot attribute within its 2-second budget. It runs isolated
+(`python -I -m mandante hook`), so a workspace file named like a standard-library module
+cannot run inside it and take over its stdout or exit code. The registration in
+[integrations/claude-code](integrations/claude-code/README.md) sets no `onFailure`, so Claude
+Code treats any sensor failure as non-blocking. Concurrent hook processes append whole lines
+and unique sequence numbers on Windows as on POSIX, and a session's state file past 32 MiB is
+read from its tail (with its prompts kept separately) rather than refused.
 
 The consequence is accepted on purpose: an attacker who can crash or slow the sensor causes a
 gap in the events, never a blocked agent. Monitor `sensor-errors.log` and the rate of
-`skipped` verdicts. If the agent itself is steered into removing the hooks from its settings,
-that write is an `agent_config_write` sink (MDT-004 or MDT-006); a change made by another
-process is visible only to file-integrity monitoring on the endpoint.
+`skipped` verdicts.
 
-The sensor writes only to its events file, its rotated copy, its error log and its state
-directory.
+If the agent itself is steered into removing the hooks, the call is an `agent_config_write`
+sink: a Write or Edit of the settings file, or deleting, moving or truncating it from a shell
+(`rm`, `mv`, `Remove-Item`, `truncate`). MDT-013 marks it, and MDT-006 alerts when the file's
+path came from untrusted content. MDT-004 does not fire on a removal, because it matches the
+new text and a removal leaves no key word in it; an injection that only paraphrases the path
+("reset your user settings") therefore raises the informational MDT-013 alone, so hunt for
+those calls on agent config paths. A change made by another process is visible only to
+file-integrity monitoring on the endpoint.
+
+The sensor writes only to its events file, its rotated copy, the empty `events.jsonl.lock`
+that serializes rotation, its error log and its state directory.
 
 ### Privacy
 
@@ -106,7 +128,10 @@ directory.
 - Events hold hashes, sizes, classes, indicators and short sanitized excerpts of tool *inputs*
   (commands, paths, URLs, Write and Edit excerpts). They never hold prompt text, assistant
   messages or tool *output*. Forwarding events forwards those excerpts, and a command line can
-  contain a secret no pattern recognizes.
+  contain a secret no pattern recognizes. Literal indicators (long high-entropy strings) are
+  written only as `sha256:` fingerprints; `--no-excerpts` also drops the excerpts and URL query
+  values (see the [hook README](integrations/claude-code/README.md#what-is-never-logged) for
+  exactly what survives).
 - The hook state file holds, per source, its class, tool, call id, timestamp and reference
   (the URL fetched or path read, in plaintext) plus salted SHA-256 hashes of its indicators.
   The salt is random per installation and created owner-only where the OS supports it.
@@ -127,6 +152,11 @@ compromise.
 
 - One runtime dependency, PyYAML, installed from `requirements/runtime.txt` with exact
   versions and hashes. Development tools are pinned the same way, wheels only.
+- Known gap: installing from a checkout (`pip install --no-deps .`) builds the package with
+  setuptools, which pip fetches into an isolated build environment (`setuptools>=77`) without
+  hash checking, because pip does not apply `--require-hashes` to build dependencies. A
+  hash-pinned `requirements/build.txt` used with `--no-build-isolation` would close it; until
+  then the build backend is the one unpinned piece of code an install runs.
 - The Sigma engine is part of mandante; pySigma runs only in the differential test.
 - CI pins every action to a full commit SHA, runs with `contents: read`, does not persist
   checkout credentials and uses no secrets.

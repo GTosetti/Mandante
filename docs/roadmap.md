@@ -24,7 +24,9 @@ valuable first. The gaps come from the incident review in [threat-model.md](thre
 - **MCP arguments.** Secrets passed as MCP tool arguments get no sink class.
 - **Some execution paths.** Writes to `.vscode/tasks.json`, git hooks, hook templates and
   repository git configuration, and `~/.ssh/authorized_keys` get no sink class; MDT-004 does
-  not know API base-URL overrides.
+  not know VS Code's MCP `servers` key, and sees only an Edit's replacement text.
+- **Hook-mode attachments.** Hooks receive no attachment records (`CLAUDE.md`, `@file`, other
+  hooks' context, skill bodies), so that content is a source only in transcript mode.
 - **CI logs.** Agent runs in CI (for example `claude-code-action`) are out of scope.
 - **Log integrity.** The events file has no signature or hash chain.
 
@@ -116,8 +118,13 @@ Each item comes from a row of the threat model:
   `init.templateDir` settings, and repository git configuration keys that run helpers
   (`core.fsmonitor`) to the catalogs, as `agent_config_write` or `persistence_write`.
 - Add `~/.ssh/authorized_keys` to `persistence_write`.
-- Add API base-URL overrides (`ANTHROPIC_BASE_URL`, `OPENROUTER_BASE_URL`, Codex
-  `chatgpt_base_url`) and VS Code's MCP `servers` key to MDT-004.
+- Add VS Code's MCP `servers` key to MDT-004 (API base-URL overrides are matched through
+  `env` and `BASE_URL`). In transcript mode, rebuild an Edit's resulting text from the
+  result's `originalFile` so MDT-004 sees the whole file.
+- Read new `attachment` records from the payload's `transcript_path` at UserPromptSubmit and
+  PreToolUse (bounded tail, per-session offset, regular non-symlink file under the Claude
+  projects directory), so hook mode gets `CLAUDE.md`, `@file`, hook context and skill bodies as
+  sources.
 - Give MCP tool calls a sink class when their arguments match a secret pattern.
 - Treat MCP tool definitions as a source class, once transcripts or hooks expose them.
 - Decode Unicode tags and drop zero-width and bidi characters before extraction, and record
@@ -135,7 +142,8 @@ A `PreToolUse` hook can deny a call
 ([hooks reference](https://code.claude.com/docs/en/hooks)), so mandante could ask or deny
 when a sensitive sink has verdict `untrusted`. Doing it well means choosing fail-closed or
 fail-open per class, meeting a latency budget that the measured overhead supports, and
-accepting the false-positive rate in [measurements.md](measurements.md) as a cost the user
+accepting the false-positive rate of the benign-corpus measurement (`mandante measure corpus`;
+not yet published) as a cost the user
 pays in prompts. Inline guards already take this path (Taintwatch, TaintTrail, Sage,
 Prempti); mandante would stay detection-first and offer `ask` with the provenance explanation,
 never a silent deny.

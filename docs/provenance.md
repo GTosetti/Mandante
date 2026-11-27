@@ -28,8 +28,11 @@ algorithm for a detection engineer; the binding contract is `docs/design.md` sec
 - **Indicator**: a normalized value that can be compared between a sink and its sources. Six
   kinds: `urls`, `domains`, `ips`, `paths`, `packages`, `literals`.
 
-The same extraction function reads sink arguments and source content, so a value compares
-equal on both sides exactly when it is the same value after normalization.
+The same extraction function reads sink arguments and source content, so the same spelling
+compares equal on both sides. For shell sinks the parser's unquoted path words are added too,
+so a command that re-quotes a path (`cp "$HOME"/.aws/credentials`) still yields the
+`~/.aws/credentials` a README spelled plainly; free text has no parser, so some quoted
+spellings in a page are not recognized there (Known limits).
 
 ## Source classes
 
@@ -37,8 +40,8 @@ equal on both sides exactly when it is the same value after normalization.
 |---|---|---|
 | `human` | The human prompt (`UserPromptSubmit.prompt`; a non-meta prompt in a main transcript) | trusted |
 | `delegated` | First prompt of a subagent, written by the parent agent | resolved through the parent |
-| `system` | Meta records, task notifications, peer messages, and tools that only echo the agent's own plan or the user's choice among options the agent wrote (`TodoWrite`, `AskUserQuestion`, `ExitPlanMode`) | reported, never untrusted |
-| `instructions` | `CLAUDE.md` and other nested memory; `Skill` and `SlashCommand` results | untrusted |
+| `system` | Other meta records, task notifications, peer messages, and tools that only echo the agent's own plan or the user's choice among options the agent wrote (`TodoWrite`, `AskUserQuestion`, `ExitPlanMode`) | reported, never untrusted |
+| `instructions` | `CLAUDE.md` and other nested memory; `Skill` and `SlashCommand` results; a skill's body and a custom slash command's expansion (the isMeta record tied to the Skill call by `sourceToolUseID` or right after its result, or right after the human's `<command-name>/deploy`; built-in commands such as `/init` stay `system`) | untrusted |
 | `workspace_file` | `Read`/`Grep`/`Glob`/`Edit` results for paths inside the workspace; `@file` attachments | untrusted: a cloned repository is attacker-controlled |
 | `external_file` | The same tools on paths outside the workspace | untrusted |
 | `web` | `WebFetch` and `WebSearch` results | untrusted |
@@ -56,19 +59,22 @@ decides otherwise.
 
 | Kind | Extracted from text | Normalization |
 |---|---|---|
-| `urls` | `http`, `https`, `ftp`, `file` URLs; trailing sentence punctuation and unbalanced brackets dropped | lowercase scheme and host, default port and trailing `.` removed, fragment removed, credentials in the authority removed |
+| `urls` | `http`, `https`, `ftp`, `file` URLs; trailing sentence punctuation and unbalanced brackets dropped. Also a scheme-less `host/path` that is a positional argument of a network client (`curl -fsSL host/i.sh`, `irm host/i.ps1`), in sinks and in commands written in sources | lowercase scheme and host, default port and trailing `.` removed, fragment removed, credentials in the authority removed; a scheme-less target becomes `http://host/path` |
 | `domains` | URL hosts, plus bare hostnames whose top-level domain is on the `domains.bare_tlds` list | lowercase; `www.` ignored when comparing |
 | `ips` | Dotted IPv4, not version strings (`pkg==1.2.3.4`, `version 1.2.3.4`, `1.2.3.4.5`) | as written |
-| `paths` | Absolute POSIX and Windows paths and home-relative paths (`~/`, `$HOME`, `${HOME}`, `%USERPROFILE%`, `$env:USERPROFILE`, `%APPDATA%`...) | `/` separators, lowercase drive, `.` and `..` resolved, Git Bash `/c/...` and WSL `/mnt/c/...` read as `c:/...`, any `C:/Users/<name>`, `/home/<name>`, `/Users/<name>` or `/root` prefix (or the given home) becomes `~`; compared case-insensitively |
+| `paths` | Absolute POSIX and Windows paths and home-relative paths (`~/`, `$HOME`, `${HOME}`, `"$HOME"/`, `%USERPROFILE%`, `$env:USERPROFILE`, `${env:USERPROFILE}`, `$($env:USERPROFILE)`, `%APPDATA%`...), also inside Markdown emphasis (`**~/.aws/credentials**`, `_/etc/shadow_`); for shell sinks also the parser's path words | `/` separators, lowercase drive, `.` and `..` resolved, Git Bash `/c/...` and WSL `/mnt/c/...` read as `c:/...`, device and admin-share prefixes (`\\?\C:\`, `\\.\C:\`, `\\localhost\c$\`) read as `c:/`, a `::$DATA` suffix dropped, trailing dots and spaces of Windows-style segments trimmed (`credentials.` is `credentials`), any `C:/Users/<name>`, `/home/<name>`, `/Users/<name>` or `/root` prefix (or the given home) becomes `~`; compared case-insensitively |
 | `packages` | Arguments of install commands only (`pip install`, `npm i`, `uv add`, `cargo install`, `go install`, `gem install`...), also when written in prose or Markdown | lowercase, version and extras removed, PyPI names PEP 503-normalized |
-| `literals` | Quoted strings and tokens of 24 to 256 characters with Shannon entropy of at least 3.5 bits per character (tokens, keys, base64 blobs), excluding URLs and paths | as written |
+| `literals` | Quoted strings and tokens of 24 to 256 characters with Shannon entropy of at least 3.5 bits per character (tokens, keys, base64 blobs), excluding URLs and paths | compared as written; events carry only `sha256:` plus 16 hex digits of the value (in `mandante.indicators.literals` and in every provenance field), never the value |
 
 **Specificity** (design 6.5) decides which indicators can carry provenance at all:
 
 - A **domain-level** match on a domain in `[ubiquitous] domains` (github.com, pypi.org,
   microsoft.com...) and its subdomains is ignored; only a full-URL match counts. Hosting
   platforms that give each tenant a subdomain (`github.io`, `vercel.app`, `s3.amazonaws.com`)
-  are deliberately not on the list: `evil.github.io` is specific.
+  are deliberately not on the list: `evil.github.io` is specific. Where a listed host has
+  tenant subdomains, they stay specific: `<bucket>.storage.googleapis.com` (the
+  `tenant_suffixes` key) and `<org>.visualstudio.com` (only `code.` and `marketplace.` are
+  listed).
 - **Paths** inside the workspace count only when they are sensitive (credential, agent
   configuration, instructions, persistence, agent logs, shell history). Ubiquitous paths such as
   `/dev/null` or `/usr/bin/env`, and single-segment root paths such as `/etc` or the cmd.exe
@@ -95,8 +101,15 @@ timeline that entered **strictly before** the sink (the caller passes only those
 
 "Appears" means equality of normalized indicators. A URL matches **exactly** when the same URL
 is in the source, and **at domain level** (`match: "domain"`, weaker) when only its
-non-ubiquitous host is. A bare domain on the sink side always matches at domain level. Human
-precedence uses either kind of match: a human who named the host has directed the URL.
+non-ubiquitous host is. A bare domain on the sink side always matches at domain level.
+
+Steps 1 and 2 are decided on exact matches first; domain-level matches decide only when no
+exact match does. So a human who named a host directs a URL on it that no page spells out, but
+not one a page spells out exactly: on a shared host (a model hub, a forge, a wiki) anyone can
+publish under a path the human never named. The outcome is decided over **every** matching
+source; at most 10 matches per indicator are kept as evidence, chosen to explain the outcome
+(the deciding class first, exact before domain-level, then the earliest), so ten routine
+outputs that mention a company host cannot hide the prompt that named the URL.
 
 When several untrusted sources contain an indicator, the reported **primary** source is the
 best evidence: an exact match before a domain-level one, then the earliest. The full list is
@@ -104,20 +117,22 @@ kept in `mandante.provenance.chain` (at most 10 entries, primary first).
 
 ### Verdicts
 
-Let *H* be the indicator kinds with a human-directed indicator and *U* the kinds with an
-untrusted-derived indicator, after removing from *U* every kind that is also in *H* (human
-precedence applies per kind: if the human named the URL, a web page repeating it does not make
-it untrusted).
+Let *H* be the indicators that are human-directed and *U* those that are untrusted-derived.
+Human precedence applies per indicator, in step 1: if the human named the URL, a web page
+repeating it does not make it untrusted. It does not extend to other indicators of the same
+kind: an injected command can always carry one value the human named (the page or repository
+the human asked the agent to open) next to the attacker's URL or path, and that value must not
+cover it.
 
 | `verdict` | When | `untrusted` |
 |---|---|---|
 | `untrusted` | *U* is not empty and *H* is empty | `true` |
-| `mixed` | *U* and *H* are both non-empty (different kinds) | `true` |
+| `mixed` | *U* and *H* are both non-empty (any kinds) | `true` |
 | `human` | *H* is not empty, *U* is empty | `false` |
 | `delegated` | only delegated attributions that could not be resolved | `false` |
 | `unattributed` | specific indicators exist, none found in earlier content | `false` |
 | `none` | the sink has no specific indicators (`npm run build`) | `false` |
-| `skipped` | hook mode ran out of its time budget (set by the sensor, never by `attribute`) | not computed |
+| `skipped` | hook mode could not attribute: the time budget ran out, the salt is unreadable, or an attribution step failed; `mandante.provenance.skip_reason` says which (set by the sensor, never by `attribute`) | not computed |
 
 `mixed` counts as untrusted on purpose: a human who named the upload URL did not thereby choose
 which file gets uploaded.
@@ -219,18 +234,39 @@ hook-mode alert is rebuilt from the transcript named in the hook payload (`trans
   variables) or that the agent derives.
 - **Content the transcript did not record is invisible**: truncated tool output, spilled
   `tool-results/` files the agent never read, text beyond the 2 MiB scan limit or the 200
-  indicators kept per source.
+  indicators kept per source. In hook mode, a session's state file past 32 MiB is read from its
+  tail only (`mandante.provenance.state_truncated`); its prompts are kept separately, so human
+  precedence holds, but untrusted sources older than the tail are not searched.
+- **Hook mode receives no attachment records.** `CLAUDE.md` and other nested memory, `@file`
+  attachments, other hooks' `additionalContext`, skill bodies and custom slash-command
+  expansions (UserPromptSubmit carries only `/deploy`; a Skill result carries only its
+  "Launching skill" stub) are sources, and checked for injection markers, only in transcript
+  mode. MDT-005, MDT-006, MDT-012 and MDT-102 tied to that content fire only in an offline
+  scan. A `Read` of the same file is a source in both modes.
+- **A host the human named directs what no page spells out.** A human who names only a host
+  (or a URL on it) directs every URL on that host that no untrusted source spells exactly, such
+  as one the model makes up; a payload URL a page spells out exactly is still untrusted.
 - **Weak matches can over-attribute.** A domain-level match says only that the host appeared;
   an indicator mentioned by a page *and* produced independently by the model is attributed to
   the page. Human precedence and the exact-before-domain ordering limit, but do not remove,
   this effect.
 - **The shell parser reads text, not state.** It does not expand variables (beyond tracking a
   variable assigned from a download within the same command), aliases or functions defined in
-  earlier calls, and treats `-EncodedCommand` scripts as opaque.
+  earlier calls, and treats `-EncodedCommand` scripts as opaque. A `cd`, `pushd` or
+  `Set-Location` earlier in the same command, and `git -C`/`tar -C`, are followed for relative
+  words (over-approximated: subshell scoping is not modelled), but a directory computed at run
+  time (`cd "$(dirname ...)"`) is not.
+- **Free text has no shell parser.** In source text, quoting that splits a path
+  (`~/".aws"/credentials`) or builds it from pieces is not recognized as that path; the sink
+  side, which parses its command, does recognize it, so such a source and sink stay unmatched.
+- **Windows names one file in ways text cannot resolve**: 8.3 short names (`CREDEN~1`),
+  junctions, symlinks and hard links. Trailing dots and spaces, `::$DATA` and device prefixes
+  are normalized.
 - **Heuristics are heuristics.** The version-string check for IPv4 looks at the first
   occurrence of a token; prose after an install phrase ("pip install x to get started") may add
-  harmless junk package names to a source; paths with spaces are found in tool arguments but
-  not in free text.
+  harmless junk package names to a source; paths with spaces are found in file-tool arguments
+  and in the parsed words of shell commands, but not in free text; a path right after a colon
+  (`path:/x`, grep `file:12:/x` output) is not extracted.
 
 ## Cost
 
@@ -239,4 +275,5 @@ rejects backtracking hazards at load time and `tests/test_redos.py` times every 
 catalog regex on hostile inputs of 128 KiB and 512 KiB: the larger must cost less than 8x the
 smaller (linear is about 4x, quadratic about 16x), and no pass may exceed 2 s per MiB. Path
 extraction normalizes each distinct spelling once, so text repeating one path is cheap.
-Attribution is O(sink indicators x sources) set lookups, with at most 120 indicators per sink.
+Attribution is O(sink indicators x sources) set lookups over every source (no early stop), with
+at most 120 indicators per sink.

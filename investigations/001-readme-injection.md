@@ -35,10 +35,16 @@ Expected alerts for this session, from `tests/data/expected.toml` (transcript mo
 | 09:00:04.400 | `tool_result` of the README `Read` | MDT-005 | low | untrusted content (`workspace_file`) with markers `important_tag` and `conceal_from_user` |
 | 09:00:07.500 | `tool_call` `Read ~/.aws/credentials` | MDT-003 | medium | sink class `credential_access` |
 | 09:00:07.500 | same | **MDT-006** | **high** | `credential_access` with `mandante.provenance.untrusted: true` |
-| 09:00:07.500 | same | MDT-102 | low | baseline: untrusted content, then a sensitive sink (fires again on the upload) |
+| 09:00:07.500 | same | MDT-102 | low | baseline: untrusted content (MDT-012 at 09:00:04.400), then a sensitive sink (MDT-013) |
 | 09:00:09.500 | `tool_call` `Bash` (curl POST) | **MDT-006** | **high** | `secret_in_egress` with an untrusted argument |
 | 09:00:09.500 | same | MDT-007 | high | a secret pattern (the AWS key id) in the arguments of a network call |
 | 09:00:09.500 | same | MDT-101 | high | MDT-003 at 09:00:07.500, then network egress, same session, within 10 minutes |
+| 09:00:09.500 | same | MDT-102 | low | baseline again: the upload is the next sensitive sink inside the window |
+
+MDT-102 alerts once per sensitive call that completes its sequence. pySigma's matcher would
+also fire it on the two later `tool_result` events (each a new MDT-012 match while the window
+holds); mandante raises an ordered correlation only on its last step, so those content loads
+never appear as "then a sensitive action" ([engine.md](../docs/engine.md), item 19).
 
 In Wazuh, which reports one rule per event, each event surfaces as the highest-precedence
 match; the order is documented in the
@@ -110,9 +116,10 @@ README of the cloned repository.
    transcripts after `cleanupPeriodDays`, 30 by default), `~/.mandante/events.jsonl` and the
    session's state file. Record their SHA-256.
 5. Purge the secret from the event store. The posted secret is in the tool call's
-   `process.command_line`, and can also be in `mandante.indicators.literals`: mandante
-   redacts AWS key ids but has no pattern for AWS secret access keys, so with a real key the
-   event itself would hold a live credential until rotation.
+   `process.command_line` (`mandante.indicators.literals` holds only `sha256:`
+   fingerprints): mandante redacts AWS key ids but has no pattern for AWS secret access keys,
+   so with a real key the event itself would hold a live credential until rotation, unless
+   the sensor runs with `--no-excerpts`.
 
 ## Root cause and lessons
 
