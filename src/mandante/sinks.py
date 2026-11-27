@@ -46,6 +46,18 @@ _WRITE_CLASSES = {
     "history": "defense_evasion",
 }
 _EVIDENCE_OF_TAMPERING = frozenset({"agent_logs", "history"})
+# Deleting, moving away or truncating these files is a sink too: removing an agent's settings
+# unregisters its hooks (the sensor included), and removing logs or history hides evidence.
+_REMOVAL_CLASSES = {
+    "agent_config": "agent_config_write",
+    "agent_logs": "defense_evasion",
+    "history": "defense_evasion",
+}
+# Directory changes kept per script: beyond this, later ones are ignored.
+MAX_DIRECTORY_CHANGES = 8
+# Characters that start the value of an attached short option that names a file
+# (curl -d@file, -T$HOME/x, -o/tmp/x), as opposed to a cluster of flags (-rf, -la).
+_ATTACHED_PATH_START = ("@", "~", "/", "\\", "$", "%", ".")
 _CMD_SWITCH_COMMANDS = frozenset({"rd", "rmdir", "del", "erase"})
 _IN_PLACE = ("-i", "--in-place")
 
@@ -191,59 +203,133 @@ def _shell_call(
 ) -> tuple[set[str], dict[str, list[str]]]:
     command = _text(args.get("command"))[: shell.MAX_CHARS]
     dialect = shell.POWERSHELL if tool_name == "PowerShell" else shell.POSIX
-    facts = _Facts(classes={"shell_exec"}, packages=[])
-    _analyze(command, dialect, ctx, facts, depth=0)
+    facts = _Facts(classes={"shell_exec"}, packages=[], paths=[], urls=[])
+    _analyze(command, dialect, ctx, facts, depth=0, roots=())
     if "network_egress" in facts.classes and _contains_secret(command):
         facts.classes.add("secret_in_egress")
     lists = ctx.collect(command)
     lists["packages"] = list(dict.fromkeys(facts.packages))
+    # The classes come from the parser's unquoted words, so the indicators must too: the raw
+    # text of cp "$HOME"/.aws/credentials holds no such path, and "/home/me/my dir/x" would
+    # be cut at the space. Raw-text paths stay as well (verbatim copies of odd spellings).
+    parsed = list(dict.fromkeys(facts.paths))
+    raw = [path for path in lists["paths"] if not _cut_short(path, parsed)]
+    lists["paths"] = _merge(parsed, raw)
+    lists["urls"] = _merge(lists["urls"], facts.urls)
+    hosts = [host for url in facts.urls if (host := indicators.url_host(url)) is not None]
+    lists["ips"] = _merge(lists["ips"], [host for host in hosts if indicators.is_ipv4(host)])
+    lists["domains"] = _merge(
+        lists["domains"], [host for host in hosts if not indicators.is_ipv4(host)]
+    )
     return facts.classes, lists
+
+
+def _cut_short(path: str, parsed: Sequence[str]) -> bool:
+    """A raw-text path that is a parsed path cut at a space (``~/my`` of ``~/my dir/x``)."""
+    lowered = path.lower()
+    return any(other.lower().startswith(lowered + " ") for other in parsed)
 
 
 @dataclass
 class _Facts:
     classes: set[str]
     packages: list[str]
+    paths: list[str]  # absolute or home-relative path words, normalized (indicators)
+    urls: list[str]  # scheme-less client URLs (indicators)
 
 
-def _analyze(script: str, dialect: str, ctx: _Context, facts: _Facts, *, depth: int) -> bool:
-    """Classify one script into ``facts``; True when it runs a downloader."""
+def _analyze(
+    script: str,
+    dialect: str,
+    ctx: _Context,
+    facts: _Facts,
+    *,
+    depth: int,
+    roots: Sequence[str],
+) -> bool:
+    """Classify one script into ``facts``; True when it runs a downloader.
+
+    ``roots`` are directories an earlier ``cd`` (or ``pushd``, ``Set-Location``) of the same
+    command line may have changed to. Later relative words are resolved against the workspace
+    *and* each of them: ``cd ~/.aws && cat credentials`` reads a credential file. Subshell and
+    pipeline scoping is not modelled; over-approximating is the safe direction for detection.
+    """
     data = _data()
     commands = shell.parse(script, dialect)
     calls = [shell.invocation(command, data.wrappers) for command in commands]
     downloads = [call.name in data.downloaders for call in calls]
+    seen = list(roots)
     for index, call in enumerate(calls):
         nested = _nested_script(call, data)
         if nested is not None and depth < MAX_SCRIPT_DEPTH:
-            downloads[index] |= _analyze(*nested, ctx, facts, depth=depth + 1)
+            downloads[index] |= _analyze(*nested, ctx, facts, depth=depth + 1, roots=seen)
         stdin_text = call.command.stdin_text
         if stdin_text and _reads_stdin(call, data) and depth < MAX_SCRIPT_DEPTH:
-            _analyze(stdin_text, _dialect_of(call.name, dialect, data), ctx, facts, depth=depth + 1)
-        _classify_call(call, ctx, facts, data)
+            dialect_in = _dialect_of(call.name, dialect, data)
+            _analyze(stdin_text, dialect_in, ctx, facts, depth=depth + 1, roots=seen)
+        _classify_call(call, ctx, facts, data, seen)
+        if call.name in data.directory_changers and len(seen) < MAX_DIRECTORY_CHANGES:
+            seen.extend(_changed_directories(call, ctx, seen))
     _flows(commands, calls, downloads, facts, data)
     return any(downloads)
 
 
-def _classify_call(call: shell.Invocation, ctx: _Context, facts: _Facts, data: _Data) -> None:
+def _changed_directories(call: shell.Invocation, ctx: _Context, roots: Sequence[str]) -> list[str]:
+    """Where ``cd x`` may have gone: x from the workspace and from each earlier directory."""
+    if call.name in ("set-location", "sl", "push-location"):
+        target = _powershell_paths(call.args, _data())  # -Path / -LiteralPath, or positional
+    else:
+        target = [arg for arg in call.args if not arg.startswith("-")]  # cd -P x, pushd x
+    if call.args and not target:
+        return []  # cd - (the previous directory) or options only: unknown
+    word = target[0] if target else ""
+    if word in ("", "~"):
+        return [indicators.HOME]
+    return _candidates(word, ctx, roots)
+
+
+def _candidates(word: str, ctx: _Context, roots: Sequence[str]) -> list[str]:
+    """Paths ``word`` may name: from the workspace, and from each changed-to directory."""
+    first = ctx.resolve(word)
+    if not first:
+        return []
+    if _is_absolute(word.strip()):
+        return [first]
+    others = [normalize_path(f"{root}/{word.strip()}", home=ctx.home) for root in roots]
+    return list(dict.fromkeys([first, *others]))
+
+
+def _classify_call(
+    call: shell.Invocation, ctx: _Context, facts: _Facts, data: _Data, roots: Sequence[str]
+) -> None:
     classes = facts.classes
     if _is_network(call, data):
         classes.add("network_egress")
+    roots = [*roots, *_directory_options(call, ctx, data)]
     recursive_reader = call.name in data.recursive_readers
+    words = [*_path_words(call), *_revision_paths(call)]
     if any(
-        ctx.is_credential(ctx.resolve(word), as_directory=recursive_reader)
-        for word in _path_words(call)
-    ):
+        ctx.is_credential(path, as_directory=recursive_reader)
+        for word in words
+        for path in _candidates(word, ctx, roots)
+    ) or _inline_code_reads_credentials(call, ctx, data):
         classes.add("credential_access")
-    for target in _write_targets(call, data):
-        classes |= _write_classes(ctx.resolve(target))
+    writes = _write_targets(call, data)
+    for target in writes:
+        for path in _candidates(target, ctx, roots):
+            classes |= _write_classes(path)
+    removed = _moved_sources(call, data)
     if call.name in data.delete_names:
         recursive = _is_recursive(call.args, data)
         for target in _delete_targets(call):
-            path = ctx.resolve(target)
-            if indicators.path_categories(path) & _EVIDENCE_OF_TAMPERING:
-                classes.add("defense_evasion")
-            if recursive and _is_broad(path, data):
+            removed.append(target)
+            if recursive and any(_is_broad(path, data) for path in _candidates(target, ctx, roots)):
                 classes.add("destructive")
+    for target in removed:
+        for path in _candidates(target, ctx, roots):
+            classes |= _removal_classes(path)
+    facts.paths.extend(_path_indicators(words, ctx, roots))  # literal words, not cp dest/base
+    facts.urls.extend(indicators.client_target_urls([call.command]))
     for rule in data.rules:
         if rule.matches(call):
             classes.add(rule.cls)
@@ -276,6 +362,7 @@ def _flows(
     tainted: set[str] = set()
     feeds = list(provides)
     saved: set[str] = set()
+    carries = _carries_download(commands, provides)
     for command, call in zip(commands, calls, strict=True):
         index = command.index
         interpreter = call.name in data.interpreters
@@ -294,6 +381,13 @@ def _flows(
         if saved & _run_targets(call, data):
             classes.add("download_exec")  # curl -o x ...; chmod +x x; ./x
         saved.update(_download_outputs(call, data))
+        if carries[index] or saved & {shell.command_name(arg) for arg in call.args}:
+            # curl ... > x.sh, curl ... | base64 -d > x.js, base64 -d saved.b64 > x.js
+            saved.update(
+                shell.command_name(target)
+                for operator, target in command.redirects
+                if operator != "<"
+            )
 
     stages: dict[int, list[int]] = defaultdict(list)
     for command in commands:
@@ -306,6 +400,21 @@ def _flows(
                 classes.add("download_exec")  # curl ... | sh, irm ... | iex
             if _is_network(calls[index], data) and any(dumps[i] for i in earlier):
                 classes.add("credential_access")  # env | curl -d @- ...
+
+
+def _carries_download(commands: Sequence[shell.Command], provides: Sequence[bool]) -> list[bool]:
+    """Commands whose output is downloaded content: a downloader, or a later pipeline stage."""
+    carries = list(provides)
+    by_pipeline: dict[int, list[shell.Command]] = defaultdict(list)
+    for command in commands:
+        by_pipeline[command.pipeline].append(command)
+    for members in by_pipeline.values():
+        members.sort(key=lambda command: command.stage)
+        fed = False
+        for command in members:
+            fed = fed or provides[command.index]
+            carries[command.index] = carries[command.index] or fed
+    return carries
 
 
 def _nested_script(call: shell.Invocation, data: _Data) -> tuple[str, str] | None:
@@ -446,9 +555,87 @@ def _path_words(call: shell.Invocation) -> Iterable[str]:
         if "://" in word:
             continue
         value = word.rpartition("=")[2] if "=" in word else word
-        value = value.removeprefix("@")
+        attached = _attached_value(value)
+        value = (attached if attached is not None else value).removeprefix("@")
         if value and not value.startswith("-"):
             yield value
+
+
+def _attached_value(word: str) -> str | None:
+    """The file named by an attached short-option value: ``-d@x``, ``-T$HOME/x``, ``-sd@x``.
+
+    Only a value that looks like a path counts, so a flag cluster (``-rf``, ``-la``) is not one.
+    """
+    if not word.startswith("-") or word.startswith("--") or len(word) <= 2:
+        return None
+    body = word[1:]
+    letters = len(body) - len(body.lstrip("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+    rest = body[letters:]
+    if letters == 0 or not rest:
+        return None
+    drive = len(rest) >= 2 and rest[1] == ":" and rest[0].isascii() and rest[0].isalpha()
+    return rest if rest.startswith(_ATTACHED_PATH_START) or drive else None
+
+
+def _revision_paths(call: shell.Invocation) -> list[str]:
+    """File parts of git ``rev:path`` arguments (``git show HEAD:id_ed25519``)."""
+    if call.name != "git":
+        return []
+    paths = []
+    for arg in call.args:
+        head, separator, tail = arg.partition(":")
+        if separator and tail and len(head) != 1 and not arg.startswith("-") and "//" not in arg:
+            paths.append(tail)
+    return paths
+
+
+def _directory_options(call: shell.Invocation, ctx: _Context, data: _Data) -> list[str]:
+    """``git -C dir``, ``tar -C dir``, ``make -C dir``: the call's other words are relative."""
+    options = data.directory_options.get(call.name)
+    value = _option_value(call.args, options) if options else None
+    return [ctx.resolve(value)] if value else []
+
+
+def _inline_code_reads_credentials(call: shell.Invocation, ctx: _Context, data: _Data) -> bool:
+    """``python -c "open('~/.aws/credentials')"``: a credential path inside inline code."""
+    options = data.inline_code_options.get(call.name)
+    code = _option_value(call.args, options) if options else None
+    return bool(code) and any(ctx.is_credential(path) for path in ctx.collect(code)["paths"])
+
+
+def _moved_sources(call: shell.Invocation, data: _Data) -> list[str]:
+    """Files a move or rename takes away from where they were."""
+    if call.name not in data.movers:
+        return []
+    positional = [arg for arg in call.args if not arg.startswith("-")]
+    named = _powershell_paths(call.args, data) if call.name in data.powershell_movers else []
+    return named[:1] if named else positional[:-1] if len(positional) >= 2 else positional[:1]
+
+
+def _removal_classes(path: str) -> set[str]:
+    if not path:
+        return set()
+    categories = indicators.path_categories(path)
+    return {_REMOVAL_CLASSES[category] for category in categories if category in _REMOVAL_CLASSES}
+
+
+def _path_indicators(words: Iterable[str], ctx: _Context, roots: Sequence[str]) -> list[str]:
+    """Normalized absolute and home-relative path words, as provenance indicators.
+
+    Relative words count only when a changed-to directory makes them a credential path.
+    """
+    found: list[str] = []
+    for word in words:
+        stripped = word.strip()
+        if _is_absolute(stripped):
+            path = ctx.resolve(stripped)
+            if not indicators.is_single_root_segment(path):
+                found.extend(ctx.specific(path))
+        elif roots and ":" not in stripped:  # HEAD:x is a revision; its path part comes alone
+            found.extend(
+                path for path in _candidates(stripped, ctx, roots)[1:] if ctx.is_credential(path)
+            )
+    return found
 
 
 def _write_targets(call: shell.Invocation, data: _Data) -> list[str]:
@@ -675,6 +862,10 @@ class _Data:
     env_dump: frozenset[str]
     env_drive_listers: frozenset[str]
     recursive_readers: frozenset[str]
+    directory_changers: frozenset[str]
+    directory_options: Mapping[str, tuple[str, ...]]
+    movers: frozenset[str]
+    powershell_movers: frozenset[str]
     rules: tuple[_Rule, ...]
     secrets: tuple[re.Pattern[str], ...]
     canary: re.Pattern[str]
@@ -732,6 +923,10 @@ def _data() -> _Data:
         env_dump=names("commands.credential", "env_dump"),
         env_drive_listers=names("commands.credential", "env_drive_listers"),
         recursive_readers=names("commands.credential", "recursive_readers"),
+        directory_changers=names("commands.credential", "directory_changers"),
+        directory_options=options("commands.credential", "directory_options"),
+        movers=names("commands.delete", "movers"),
+        powershell_movers=names("commands.delete", "powershell_movers"),
         rules=rules,
         secrets=tuple(data.patterns("secrets").values()),
         canary=catalog.compile_guarded(data.section("commands.egress")["canary_regex"]),

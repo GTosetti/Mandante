@@ -15,11 +15,13 @@ input. It rejects:
   overlap, and the guard does not try to prove that they cannot;
 - verbose mode ``(?x)``, whose comments would hide structure from the scanner.
 
-It does not detect overlapping alternatives in a repeated group (``(?:a|ab)+``), adjacent
-overlapping repetitions (``\\d+\\d+``) or an unbounded run before a required suffix (``\\s+x``);
-those are polynomial, not exponential. Keep quantifier bounds small and test hot patterns
-against adversarial input. (Octal escapes such as ``\\123`` are rejected as backreferences;
-write ``\\x53`` instead.)
+It does not detect overlapping alternatives in a repeated group (``(?:a|ab)+``), which can
+backtrack exponentially, nor adjacent overlapping repetitions (``\\d+\\d+``) or an unbounded
+run before a required suffix (``\\s+x``), which are polynomial. No catalog pattern repeats an
+alternation; ``tests/test_redos.py`` times every catalog pattern on hostile input to keep it
+so. (The Sigma engine's ``|re`` subset refuses repeated alternations outright, see
+``engine.values.translate_regex``.) Keep quantifier bounds small. (Octal escapes such as
+``\\123`` are rejected as backreferences; write ``\\x53`` instead.)
 """
 
 from __future__ import annotations

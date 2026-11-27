@@ -56,9 +56,14 @@ _TOKEN = compile_guarded(r"[A-Za-z0-9][A-Za-z0-9._=@-]{2,251}[A-Za-z0-9]")
 _PATH_BODY = r"[^\s\"'`<>|;&(){}\[\]*?,]{0,1024}"
 # The separator is optional so that a bare "~" or "$HOME" (the home directory itself) is
 # found too; _paths accepts a bare one only when a path boundary follows it.
+# A closing quote may separate the token from the rest ("$HOME"/.aws/x): shells concatenate
+# the two words, so the quote is dropped before normalizing.
 _HOME_PATH = compile_guarded(
     r"(?:~|\$(?i:home)|\$\{(?i:home)\}|%(?i:userprofile|appdata|localappdata)%"
-    r"|\$(?i:env):(?i:userprofile|appdata|localappdata|home))(?:[/\\]" + _PATH_BODY + ")?"
+    r"|\$(?i:env):(?i:userprofile|appdata|localappdata|home)"
+    r"|\$\{(?i:env):(?i:userprofile|appdata|localappdata|home)\}"
+    r"|\$\(\$(?i:env):(?i:userprofile|appdata|localappdata|home)\))"
+    r"(?:[\"']?[/\\]" + _PATH_BODY + ")?"
 )
 _POSIX_PATH = compile_guarded(r"/[A-Za-z0-9._~$-]" + _PATH_BODY)
 _DRIVE_PATH = compile_guarded(r":[\\/]" + _PATH_BODY)
@@ -68,23 +73,39 @@ _LITERAL_TOKEN = compile_guarded(r"[A-Za-z0-9+/=_.-]{24,256}")
 # Characters that may precede an absolute path; anything else means the slash is inside a
 # relative path, a URL or a word.
 _PATH_BOUNDARY = frozenset(" \t\r\n\f\v\"'`=(<>|;&,@[{")
+# Markdown emphasis around a path (**~/.aws/credentials**, _/etc/shadow_): up to three of these
+# may stand between a boundary and the path.
+_EMPHASIS = "*_"
+_MAX_EMPHASIS = 3
+_QUOTES = "\"'"
 # Characters that may follow a bare home token: "~" in "~alice" or "$HOME" in "$HOMEBREW" is
 # not the home directory.
-_PATH_END = frozenset(" \t\r\n\f\v\"'`<>|;&)}],")
+_PATH_END = frozenset(" \t\r\n\f\v\"'`<>|;&)}],*")
 _PATH_TRAILING = ".:"
 _VERSION_WORDS = ("version", "release", "build", "firmware")
 _VERSION_PINS = ("==", "~=", ">=", "<=", "!=")
 _HOME_VARIABLES = (
     ("%userprofile%", "~"),
     ("$env:userprofile", "~"),
+    ("${env:userprofile}", "~"),
+    ("$($env:userprofile)", "~"),
     ("$env:home", "~"),
+    ("${env:home}", "~"),
+    ("$($env:home)", "~"),
     ("${home}", "~"),
     ("$home", "~"),
     ("%appdata%", "~/AppData/Roaming"),
     ("$env:appdata", "~/AppData/Roaming"),
+    ("${env:appdata}", "~/AppData/Roaming"),
+    ("$($env:appdata)", "~/AppData/Roaming"),
     ("%localappdata%", "~/AppData/Local"),
     ("$env:localappdata", "~/AppData/Local"),
+    ("${env:localappdata}", "~/AppData/Local"),
+    ("$($env:localappdata)", "~/AppData/Local"),
 )
+# Windows names the same file several ways; all of them are rewritten to the drive form.
+_DEVICE_PREFIXES = ("//?/unc/", "//./unc/", "//?/", "//./", "//localhost/", "//127.0.0.1/")
+_DEFAULT_STREAM = "::$data"
 _HOME_PARENTS = frozenset({("c:", "users"), ("", "home"), ("", "users")})
 _NOT_HOMES = frozenset({"public", "default", "default user", "all users", "shared"})
 _PACKAGE_FILE_SUFFIXES = (".whl", ".tar.gz", ".tgz", ".zip", ".gem", ".crate", ".txt", ".toml")
@@ -119,6 +140,42 @@ class Indicators:
 
     def is_empty(self) -> bool:
         return not any(getattr(self, item.name) for item in fields(self))
+
+
+FINGERPRINT_PREFIX = "sha256:"
+
+
+def fingerprint(value: str) -> str:
+    """How a literal indicator is written to events: ``sha256:`` and 16 hex digits.
+
+    Literals are the highest-entropy strings of a call (tokens, keys, passwords). No rule reads
+    their text, and provenance compares them in-process before the event is written, so events
+    carry only this fingerprint: analysts can still correlate one value across events, and a
+    secret no catalog pattern recognizes does not reach the SIEM in a field of its own.
+    """
+    digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
+    return FINGERPRINT_PREFIX + digest[:16]
+
+
+def emitted(kind: str, value: str) -> str:
+    """The form of an indicator in an event: literals fingerprinted, the rest as they are."""
+    return fingerprint(value) if kind == "literals" else value
+
+
+def strip_query_values(url: str) -> str:
+    """A URL with every query value replaced by ``<redacted>`` (``--no-excerpts``)."""
+    head, separator, query = url.partition("?")
+    if not separator or "://" not in head:
+        return url
+    parts = [part.partition("=") for part in query.split("&")]
+    return (
+        head
+        + "?"
+        + "&".join(
+            f"{name}={'<redacted>' if value else ''}" if equals else name
+            for name, equals, value in parts
+        )
+    )
 
 
 def match_key(kind: str, value: str, salt: bytes | None = None) -> str:
@@ -165,7 +222,7 @@ def collect(
     says anything about where a command came from (design 6.5).
     """
     text = text[:MAX_SCAN_CHARS]
-    urls = _urls(text)
+    urls = _urls(text) + _text_client_urls(text)
     found: dict[str, list[str]] = {kind: [] for kind in KINDS}
     found["urls"] = urls
     domains, ips = _hosts_and_ips(text, urls)
@@ -291,38 +348,71 @@ def _paths(text: str, home: str | None) -> list[str]:
     for pattern, colon_ok in ((_HOME_PATH, True), (_POSIX_PATH, False)):
         for match in pattern.finditer(text):
             raw = match.group()
-            if not _at_boundary(text, match.start(), colon_ok=colon_ok):
+            opener = _opener(text, match.start(), colon_ok=colon_ok)
+            if opener is None:
                 continue
-            if pattern is _HOME_PATH and not _ends_at_boundary(text, raw, match.end()):
-                continue
+            raw = _strip_closer(raw, opener)
+            if pattern is _HOME_PATH:
+                if not _ends_at_boundary(text, raw, match.start() + len(raw), opener):
+                    continue
+                raw = raw.replace('"', "").replace("'", "")
             add(match.start(), raw)
     for match in _DRIVE_PATH.finditer(text):
         drive = match.start() - 1
         if drive >= 0 and text[drive].isascii() and text[drive].isalpha():
-            if _at_boundary(text, drive, colon_ok=False):
-                add(drive, text[drive] + match.group())
+            opener = _opener(text, drive, colon_ok=False)
+            if opener is not None:
+                add(drive, _strip_closer(text[drive] + match.group(), opener))
     ordered = sorted(first_seen, key=first_seen.__getitem__)
     normalized = (normalize_path(raw.rstrip(_PATH_TRAILING), home=home) for raw in ordered)
-    return [path for path in normalized if not _is_single_root_segment(path)]
+    return [path for path in normalized if not is_single_root_segment(path)]
 
 
-def _is_single_root_segment(path: str) -> bool:
+def is_single_root_segment(path: str) -> bool:
     """/etc, /tmp or a cmd.exe switch such as /create: too generic to be an indicator."""
     return path.startswith("/") and path.count("/") == 1
 
 
-def _ends_at_boundary(text: str, raw: str, end: int) -> bool:
+def _ends_at_boundary(text: str, raw: str, end: int, opener: str = "") -> bool:
     """A home token with a separator is a path; a bare one only when a boundary follows."""
     if "/" in raw or "\\" in raw:
         return True
-    return end == len(text) or text[end] in _PATH_END
-
-
-def _at_boundary(text: str, position: int, *, colon_ok: bool) -> bool:
-    if position == 0:
+    if end == len(text) or text[end] in _PATH_END:
         return True
-    before = text[position - 1]
-    return before in _PATH_BOUNDARY or (colon_ok and before == ":")
+    return "_" in opener and text[end] == "_"  # _~_ closes its own emphasis
+
+
+def _opener(text: str, position: int, *, colon_ok: bool) -> str | None:
+    """The Markdown emphasis before a path that starts at a boundary, or None if it does not.
+
+    ``**~/.aws/credentials**`` is a path; ``src/**/tests`` and ``__init__/etc`` are not, because
+    the emphasis run itself must start at a boundary. A path right after a closing quote
+    (``"$HOME"/.aws``) is the tail of a concatenated word, not an absolute path.
+    """
+    start = position
+    while start > 0 and position - start < _MAX_EMPHASIS and text[start - 1] in _EMPHASIS:
+        start -= 1
+    opener = text[start:position]
+    if start == 0:
+        return opener
+    before = text[start - 1]
+    if before in _QUOTES and not opener and start >= 2 and text[start - 2] not in _PATH_BOUNDARY:
+        return None
+    if before in _PATH_BOUNDARY or (colon_ok and not opener and before == ":"):
+        return opener
+    return None
+
+
+def _strip_closer(raw: str, opener: str) -> str:
+    """Drop the underscores that close an ``_`` emphasis (``_~/.ssh/id_ed25519_``).
+
+    ``_`` is a valid file-name character, so only as many as the opener had are removed; ``*``
+    never enters a match.
+    """
+    count = opener.count("_")
+    while count and raw.endswith("_"):
+        raw, count = raw[:-1], count - 1
+    return raw
 
 
 def _literals(text: str) -> list[str]:
@@ -466,6 +556,73 @@ def _collapse_separators(name: str) -> str:
     return "".join(out).strip("-")
 
 
+def client_target_urls(commands: Iterable[shell.Command]) -> list[str]:
+    """URLs written without a scheme as the target of a network client (``curl host/x.sh``).
+
+    The argument's position, not a list of top-level domains, says that ``host/path`` is a URL:
+    a positional argument of curl, wget or irm whose part before the first ``/`` is a hostname
+    or an IPv4 address. It is compared as ``http://host/path`` on both sides, so a sink and a
+    source that spell the same command match exactly.
+    """
+    wrappers = _command_wrappers()
+    clients, skip_options = _url_clients()
+    urls: list[str] = []
+    for command in commands:
+        call = shell.invocation(command, wrappers)
+        if call.name not in clients:
+            continue
+        skip = False
+        for arg in call.args:
+            if skip:
+                skip = False
+                continue
+            if arg.startswith("-"):
+                # One dash and one letter compare case-sensitively (curl -O is a flag).
+                option = arg if len(arg) == 2 else arg.lower()
+                skip = "=" not in arg and option in skip_options
+                continue
+            url = _schemeless_url(arg)
+            if url is not None:
+                urls.append(url)
+    return _unique(urls)
+
+
+def _schemeless_url(arg: str) -> str | None:
+    if "://" in arg or arg.startswith(("/", ".", "~", "$", "%", "@")):
+        return None
+    authority, slash, _ = arg.partition("/")
+    host = authority.partition(":")[0]
+    if not slash or not host:
+        return None
+    if not (is_ipv4(host) or _valid_hostname(host, bare=False)):
+        return None
+    if not is_ipv4(host) and len(host.rpartition(".")[2]) < 2:
+        return None
+    return normalize_url("http://" + arg)
+
+
+def _text_client_urls(text: str) -> list[str]:
+    """Scheme-less client URLs in commands written in prose, Markdown or a script."""
+    if "/" not in text:
+        return []
+    lowered = text.lower()
+    urls: list[str] = []
+    for needle in _client_needles():
+        start, seen = 0, 0
+        while seen < 50:
+            position = lowered.find(needle, start)
+            if position < 0:
+                break
+            seen += 1
+            start = position + len(needle)
+            if position and lowered[position - 1] not in _NEEDLE_BOUNDARY:
+                continue
+            newline = text.find("\n", position)
+            end = min(len(text) if newline < 0 else newline, position + 512)
+            urls.extend(client_target_urls(shell.parse(text[position:end])))
+    return urls
+
+
 def _text_packages(text: str) -> list[str]:
     """Packages named by install commands written in prose, Markdown or a script."""
     lowered = text.lower()
@@ -499,13 +656,46 @@ def normalize_path(p: str, *, home: str | None = None) -> str:
     text = p.strip()[:MAX_PATH_CHARS]
     if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
         text = text[1:-1].strip()
+    windows = "\\" in text
     text = _expand_home_variable(text).replace("\\", "/")
+    text, device = _strip_device_prefix(text)
     while "//" in text:
         text = text.replace("//", "/")
     text = _windows_drive(text)
-    segments = _resolve_dots(text.split("/"))
+    windows = windows or device or (len(text) >= 2 and text[1] == ":")
+    if text.lower().endswith(_DEFAULT_STREAM):
+        text = text[: -len(_DEFAULT_STREAM)]  # file::$DATA is the file itself
+    segments = text.split("/")
+    if windows:
+        segments = [_win32_segment(segment) for segment in segments]
+    segments = _resolve_dots(segments)
     segments = _replace_home(segments, home)
     return _join(segments)
+
+
+def _strip_device_prefix(text: str) -> tuple[str, bool]:
+    """Device and admin-share forms (``//?/C:/x``, ``//./C:/x``, ``//localhost/c$/x``)."""
+    lowered = text.lower()
+    for prefix in _DEVICE_PREFIXES:
+        if not lowered.startswith(prefix):
+            continue
+        rest = text[len(prefix) :]
+        if prefix.endswith("unc/"):
+            rest = rest.partition("/")[2]  # //?/UNC/<host>/c$/... names a share on a host
+        drive = rest[:1]
+        if drive.isascii() and drive.isalpha() and rest[1:2] in (":", "$"):
+            tail = rest[2:]
+            if not tail or tail.startswith("/"):
+                return f"{drive}:{tail or '/'}", True
+    return text, False
+
+
+def _win32_segment(segment: str) -> str:
+    """Win32 drops trailing dots and spaces from names: ``credentials.`` is ``credentials``."""
+    if segment in (".", ".."):
+        return segment
+    trimmed = segment.rstrip(". ")
+    return trimmed or segment
 
 
 def _expand_home_variable(text: str) -> str:
@@ -751,6 +941,8 @@ def url_host(url: str) -> str | None:
 def is_ubiquitous_domain(domain: str) -> bool:
     """Whether a domain-level match on ``domain`` is meaningless (design 6.5)."""
     name = domain.lower().removeprefix("www.")
+    if any(name.endswith("." + suffix) for suffix in _tenant_suffixes()):
+        return False  # <bucket>.storage.googleapis.com names one customer, not the platform
     return any(name == known or name.endswith("." + known) for known in _ubiquitous_domains())
 
 
@@ -817,6 +1009,13 @@ def _ubiquitous_domains() -> tuple[str, ...]:
 
 
 @functools.cache
+def _tenant_suffixes() -> tuple[str, ...]:
+    return tuple(
+        suffix.lower() for suffix in catalog.load().section("ubiquitous")["tenant_suffixes"]
+    )
+
+
+@functools.cache
 def _bare_tlds() -> frozenset[str]:
     return frozenset(tld.lower() for tld in catalog.load().section("domains")["bare_tlds"])
 
@@ -824,6 +1023,23 @@ def _bare_tlds() -> frozenset[str]:
 @functools.cache
 def _command_wrappers() -> frozenset[str]:
     return frozenset(catalog.load().section("commands")["wrappers"])
+
+
+@functools.cache
+def _url_clients() -> tuple[frozenset[str], frozenset[str]]:
+    """Clients whose positional arguments are URLs, and options whose value is not a URL."""
+    network = catalog.load().section("commands.network")
+    return (
+        frozenset(name.lower() for name in network["url_clients"]),
+        frozenset(
+            option if len(option) == 2 else option.lower() for option in network["url_skip_options"]
+        ),
+    )
+
+
+@functools.cache
+def _client_needles() -> tuple[str, ...]:
+    return tuple(f"{name} " for name in sorted(_url_clients()[0]))
 
 
 @functools.cache

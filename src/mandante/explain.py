@@ -128,9 +128,9 @@ def _alerts_by_event(
 ) -> dict[_Key, list[_Alert]]:
     """Alerts of every level keyed by the event that raised them.
 
-    A correlation is keyed by the tool call that triggered it. Like pySigma, the engine also
-    re-fires a correlation on later content events while its window holds; those are not
-    actions, so they are left out of the narrative.
+    A correlation is keyed by the tool call that triggered it. The engine raises an ordered
+    correlation only on its completing step; a correlation whose trigger is not a tool call
+    (a content load) names no action, so it is left out of the narrative.
     """
     keyed: dict[_Key, list[_Alert]] = {}
     for alert in Engine(ruleset).run(events):

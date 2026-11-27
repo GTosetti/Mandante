@@ -2,7 +2,8 @@
 
 One normalization path serves both modes, so a tool call's sink classes, indicators and
 provenance must not depend on which adapter read it. The only allowed difference is the one
-expected.toml documents per call (``hook_verdicts``: hook mode cannot see CLAUDE.md), plus
+expected.toml documents per call (``hook_verdicts``: hooks receive no attachment records, so
+CLAUDE.md, @file attachments, hook context and skill bodies are not sources there), plus
 what each record format carries on its own: timestamps, the agent version, event sequences
 (a transcript numbers the main timeline first, the hook numbers by arrival) and the hash and
 size of result text (a transcript stores the Read result with line numbers).

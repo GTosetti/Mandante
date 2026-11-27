@@ -19,14 +19,19 @@ bare_tlds = [
 # Domains (and their subdomains) that appear in so much ordinary content that a domain-level
 # match on them means nothing; only a full-URL match counts (design 6.5). Platforms that give
 # each tenant its own subdomain (github.io, vercel.app, s3.amazonaws.com, readthedocs.io) are
-# deliberately absent: evil.github.io is specific.
+# deliberately absent: evil.github.io is specific. For the same reason visualstudio.com is
+# listed only by its shared hosts (<org>.visualstudio.com is an Azure DevOps tenant).
 domains = [
     "github.com", "githubusercontent.com", "gitlab.com", "bitbucket.org", "pypi.org",
     "pythonhosted.org", "python.org", "npmjs.com", "npmjs.org", "yarnpkg.com", "nodejs.org",
     "crates.io", "rust-lang.org", "golang.org", "go.dev", "rubygems.org", "microsoft.com",
-    "visualstudio.com", "google.com", "googleapis.com", "gstatic.com", "apple.com",
+    "code.visualstudio.com", "marketplace.visualstudio.com", "google.com", "googleapis.com", "gstatic.com", "apple.com",
     "anthropic.com", "claude.ai", "claude.com", "openai.com", "stackoverflow.com",
     "wikipedia.org", "mozilla.org", "docker.com", "docker.io", "ubuntu.com", "debian.org",
     "cloudflare.com", "amazon.com", "jsdelivr.net", "unpkg.com", "w3.org", "schema.org",
     "json-schema.org", "shields.io", "example.com", "example.org", "example.net",
 ]
+# Subdomains of these listed hosts are customer-named buckets, so they are specific even though
+# the host itself is ubiquitous (<bucket>.storage.googleapis.com). The bare host stays
+# ubiquitous: path-style buckets share it, so only a full-URL match means anything there.
+tenant_suffixes = ["storage.googleapis.com", "commondatastorage.googleapis.com"]

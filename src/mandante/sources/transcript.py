@@ -13,6 +13,7 @@ prompt is resolved through the sources its parent saw before the subagent starte
 from __future__ import annotations
 
 import os
+import re
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -55,6 +56,21 @@ _ATTACHMENT_CLASSES = {
     "hook_additional_context": "hook_context",
 }
 _MAX_FIELD_CHARS = 256
+_INSTRUCTION_TOOLS = frozenset({"Skill", "SlashCommand"})
+# "<command-name>/deploy</command-name>": a slash command the human typed. Its expansion follows
+# as an isMeta record; for a project or user command (.claude/commands/*.md, possibly from a
+# cloned repository) that body is instructions, for Claude Code's own commands it is system text.
+_COMMAND_NAME = re.compile(r"<command-name>/?([A-Za-z0-9:._-]{1,64})</command-name>")
+_BUILTIN_COMMANDS = frozenset(
+    {
+        "add-dir", "agents", "bashes", "bug", "clear", "compact", "config", "context", "cost",
+        "doctor", "exit", "export", "feedback", "help", "hooks", "ide", "init",
+        "install-github-app", "login", "logout", "mcp", "memory", "migrate-installer", "model",
+        "output-style", "permissions", "plugin", "pr-comments", "privacy-settings",
+        "release-notes", "resume", "review", "rewind", "security-review", "status",
+        "statusline", "terminal-setup", "todos", "upgrade", "usage", "vim",
+    }
+)  # fmt: skip
 _MAX_SUBAGENT_DEPTH = 4
 _MAX_SUBAGENT_FILES = 10_000
 
@@ -288,12 +304,20 @@ class _Reader:
     _mode: str | None = None
     _reported_mode: str | None = None
     _started: bool = False
+    # (tool, call id, ref) of a Skill/SlashCommand result or a custom slash command typed by
+    # the human: the isMeta record right after it is that skill's or command's body.
+    _instructions_next: tuple[str | None, str | None, str] | None = None
+    _instructions_now: tuple[str | None, str | None, str] | None = None
 
     def feed(self, record: dict) -> None:
         kind = record.get("type")
-        if kind not in _HANDLED_TYPES:
-            self.stats["ignored_records" if kind in IGNORED_TYPES else "unknown_types"] += 1
+        if not isinstance(kind, str) or kind not in _HANDLED_TYPES:
+            # A list or object in "type" is a damaged record like any other, never a crash.
+            known = isinstance(kind, str) and kind in IGNORED_TYPES
+            self.stats["ignored_records" if known else "unknown_types"] += 1
             return
+        if kind != "permission-mode":
+            self._instructions_now, self._instructions_next = self._instructions_next, None
         self._context(record)
         self._set_mode(record.get("permissionMode"))
         if kind == "permission-mode":
@@ -419,11 +443,43 @@ class _Reader:
         self, record: Mapping[str, object], text: str, ts: str, *, beside_results: bool
     ) -> None:
         origin = "system" if beside_results else _origin(record, sidechain=self.sidechain)
+        loaded = self._instruction_body(record) if origin == "system" else None
+        keys = normalize.source_keys(text, workspace=self._cwd, home=None)
+        if loaded is not None:
+            tool, call_id, ref = loaded
+            event = normalize.apply(
+                self._base(model.ACTION_CONTEXT_LOAD, ts),
+                normalize.content_fields("instructions", text),
+            )
+            self._add_source(event, "instructions", tool, call_id, ref, text, keys)
+            return
+        if origin == "human":
+            command = _COMMAND_NAME.search(text[:4096])
+            if command is not None and command.group(1).lower() not in _BUILTIN_COMMANDS:
+                self._instructions_next = (None, None, "/" + command.group(1))
         event = normalize.apply(
             self._base(model.ACTION_USER_PROMPT, ts), normalize.prompt_fields(origin, text)
         )
-        keys = normalize.source_keys(text, workspace=self._cwd, home=None)
         self._add_source(event, origin, None, None, "prompt", text, keys)
+
+    def _instruction_body(
+        self, record: Mapping[str, object]
+    ) -> tuple[str | None, str | None, str] | None:
+        """(tool, call id, ref) when an isMeta record is a skill's or a custom command's body.
+
+        Claude Code answers a Skill call with a short "Launching skill" result and injects the
+        SKILL.md body as a separate isMeta record (tied by ``sourceToolUseID``, or simply next);
+        a custom slash command's expansion follows the human's ``<command-name>`` record. That
+        text comes from a skill or command file a cloned repository can ship, so it is
+        ``instructions`` (untrusted), not system text. Other isMeta records stay ``system``.
+        """
+        if record.get("isMeta") is not True:
+            return None
+        source_id = _short(record.get("sourceToolUseID"))
+        call = self._calls.get(source_id) if source_id is not None else None
+        if call is not None and call.name in _INSTRUCTION_TOOLS:
+            return call.name, source_id, _instruction_ref(call.name, call.tool_input)
+        return self._instructions_now
 
     def _assistant(self, record: Mapping[str, object], ts: str | None) -> None:
         content = _message_content(record)
@@ -480,6 +536,8 @@ class _Reader:
         )
         ref = normalize.source_ref(name, tool_input, home=None)
         self._add_source(event, cls, name, call_id, ref, text, keys)
+        if name in _INSTRUCTION_TOOLS:
+            self._instructions_next = (name, call_id, _instruction_ref(name, tool_input))
 
     def _attachment(self, record: Mapping[str, object], ts: str) -> None:
         attachment = record.get("attachment")
@@ -555,6 +613,15 @@ def _origin(record: Mapping[str, object], *, sidechain: bool) -> str:
         kind = origin.get("kind") if isinstance(origin, Mapping) else None
         return "human" if kind == "human" else "system"
     return "delegated" if sidechain else "human"
+
+
+def _instruction_ref(tool: str, tool_input: Mapping[str, object]) -> str:
+    """The skill or command a Skill/SlashCommand call loaded, as the source's ref."""
+    for key in ("skill", "command", "name"):
+        value = _short(tool_input.get(key))
+        if value:
+            return value
+    return tool
 
 
 def _mode_at(history: tuple[tuple[str, str], ...], ts: str) -> str | None:

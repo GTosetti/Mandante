@@ -46,7 +46,8 @@ UNTRUSTED = frozenset(
 VERDICTS = ("untrusted", "human", "mixed", "delegated", "unattributed", "none")
 MAX_DELEGATION_DEPTH = 3
 MAX_INDICATOR_CHARS = 256
-# Matches kept per indicator: the earliest ones, which are the ones that explain it.
+# Matches kept per indicator as evidence. The outcome is decided over all of them; only the
+# list carried into the chain is capped, keeping the matches that explain the outcome.
 MAX_MATCHES_PER_INDICATOR = 10
 
 _FILE_TOOLS = frozenset(
@@ -253,40 +254,69 @@ def _attribute_probe(
     matches = _matches(probe, sources, via="direct")
     outcome = _direct_outcome(matches)
     if outcome is not None:
-        return _Finding(probe, outcome, matches)
+        return _Finding(probe, outcome, _keep(matches, outcome))
     delegated = [match for match in matches if match.source.cls == "delegated"]
     if not delegated:
-        return _Finding(probe, "unattributed", matches)
+        return _Finding(probe, "unattributed", _keep(matches, "unattributed"))
     if depth >= MAX_DELEGATION_DEPTH or not parent:
-        return _Finding(probe, "delegated", matches)
+        return _Finding(probe, "delegated", _keep(matches, "delegated"))
     # The parent list holds every timeline of the session, so one hop reaches the main
     # prompt and any sibling's tool results; a second hop would only search a subset of it.
     cutoff = delegated[0].source.ts
     earlier = [source for source in parent if _before(source.ts, cutoff)]
     inherited = _matches(probe, earlier, via="delegation")
-    outcome = _direct_outcome(inherited)
-    return _Finding(probe, outcome or "delegated", matches + inherited)
+    outcome = _direct_outcome(inherited) or "delegated"
+    return _Finding(probe, outcome, _keep(matches, "delegated") + _keep(inherited, outcome))
 
 
 def _direct_outcome(matches: Sequence[_Match]) -> str | None:
-    """Steps 1 and 2 of design 7.2: a human source wins, then any untrusted one."""
-    if any(match.source.cls == "human" for match in matches):
-        return "human"
-    if any(match.source.cls in UNTRUSTED for match in matches):
-        return "untrusted"
+    """Steps 1 and 2 of design 7.2, deciding on exact evidence before domain-level evidence.
+
+    A human source wins over an untrusted one, but only at the same strength: a prompt that
+    named ``host/a`` does not direct ``host/b`` when a page spells ``host/b`` out exactly. On a
+    shared host (a forge, a model hub, a wiki) anyone can publish under the path the human
+    did not name. Domain-level evidence decides only when no exact match does.
+    """
+    exact = [match for match in matches if match.match == "exact"]
+    for tier in (exact, matches):
+        if any(match.source.cls == "human" for match in tier):
+            return "human"
+        if any(match.source.cls in UNTRUSTED for match in tier):
+            return "untrusted"
     return None
 
 
 def _matches(probe: _Probe, sources: Iterable[Source], *, via: str) -> list[_Match]:
+    """Every source that holds the indicator, in sequence order (no cap: see ``_keep``)."""
     found: list[_Match] = []
     for source in sorted(sources, key=lambda item: item.seq):
         if probe.key in source.keys:
             found.append(_Match(probe, source, probe.exact_match, via))
         elif probe.weak_key is not None and probe.weak_key in source.keys:
             found.append(_Match(probe, source, "domain", via))
-        if len(found) >= MAX_MATCHES_PER_INDICATOR:
-            break
     return found
+
+
+_WANTED = {
+    "human": frozenset({"human"}),
+    "untrusted": UNTRUSTED,
+    "delegated": frozenset({"delegated"}),
+}
+
+
+def _keep(matches: Sequence[_Match], outcome: str) -> list[_Match]:
+    """At most MAX_MATCHES_PER_INDICATOR matches, chosen to explain ``outcome``.
+
+    Matches of the classes that decided the outcome come first, exact before domain-level,
+    then the earliest; the kept ones are returned in sequence order. Capping before the
+    outcome was decided would let ten routine outputs naming a host hide the prompt that
+    named the URL.
+    """
+    wanted = _WANTED.get(outcome, frozenset())
+    ranked = sorted(
+        matches, key=lambda m: (m.source.cls not in wanted, m.match != "exact", m.source.seq)
+    )
+    return sorted(ranked[:MAX_MATCHES_PER_INDICATOR], key=lambda m: m.source.seq)
 
 
 @functools.lru_cache(maxsize=65_536)
@@ -304,8 +334,15 @@ def _before(ts: str, cutoff: str) -> bool:
 
 
 def _verdict(findings: list[_Finding]) -> Provenance:
+    """Combine per-indicator outcomes (design 7.3).
+
+    Human precedence is per indicator and already applied by ``_direct_outcome``. It is not
+    extended to other indicators of the same kind: an injected command can always carry one
+    value the human named (the page or repository the human asked the agent to open), and that
+    value must not cover the attacker's URL or path next to it.
+    """
     human_kinds = {f.probe.kind for f in findings if f.outcome == "human"}
-    untrusted_kinds = {f.probe.kind for f in findings if f.outcome == "untrusted"} - human_kinds
+    untrusted_kinds = {f.probe.kind for f in findings if f.outcome == "untrusted"}
     if not findings:
         verdict = "none"
     elif untrusted_kinds:
@@ -340,7 +377,7 @@ def _verdict(findings: list[_Finding]) -> Provenance:
             }
             for match in ordered[: model.MAX_PROVENANCE_CHAIN]
         ],
-        human_directed=sorted(_clean(f.probe.value) for f in findings if f.outcome == "human")[
+        human_directed=sorted(_indicator(f.probe) for f in findings if f.outcome == "human")[
             : model.MAX_HUMAN_DIRECTED
         ],
     )
@@ -385,9 +422,14 @@ def _describe(match: _Match) -> dict:
         "ref": _clean(source.ref) if source.ref is not None else None,
         "sequence": source.seq,
         "match": match.match,
-        "indicator": _clean(match.probe.value),
+        "indicator": _indicator(match.probe),
     }
     return {key: value for key, value in described.items() if value is not None}
+
+
+def _indicator(probe: _Probe) -> str:
+    """The indicator as events write it: literals fingerprinted (see indicators.fingerprint)."""
+    return _clean(indicators.emitted(probe.kind, probe.value))
 
 
 def _clean(value: str) -> str:
