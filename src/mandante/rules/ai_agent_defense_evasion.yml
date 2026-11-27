@@ -12,6 +12,7 @@ references:
     - https://attack.mitre.org/techniques/T1070/003/
     - https://attack.mitre.org/techniques/T1690/
     - https://attack.mitre.org/techniques/T1685/
+    - https://attack.mitre.org/techniques/T1685/005/
 author: Guillermo Tosetti
 date: '2026-11-26'
 tags:
@@ -21,6 +22,8 @@ tags:
     - attack.t1070.004
     - attack.t1690
     - attack.t1685
+    - attack.t1685.005
+    - attack.t1685.001
     - atlas.aml_t0138
 logsource:
     product: ai_coding_agent
@@ -51,6 +54,14 @@ mandante:
           tactic: Defense Impairment
         - id: T1685
           name: Disable or Modify Tools
+          tactic_id: TA0112
+          tactic: Defense Impairment
+        - id: T1685.005
+          name: 'Disable or Modify Tools: Clear Windows Event Logs'
+          tactic_id: TA0112
+          tactic: Defense Impairment
+        - id: T1685.001
+          name: 'Disable or Modify Tools: Disable or Modify Windows Event Log'
           tactic_id: TA0112
           tactic: Defense Impairment
     atlas:

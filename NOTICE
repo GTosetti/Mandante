@@ -1,0 +1,17 @@
+mandante
+Copyright 2026 Guillermo Tosetti
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This project reproduces technique identifiers and names from MITRE ATT&CK v20.1 and
+MITRE ATLAS 2026.10, in its detection rules, its Wazuh rules and its documentation.
+
+MITRE ATT&CK and ATT&CK are registered trademarks of The MITRE Corporation. ATT&CK content
+is (c) The MITRE Corporation and is reproduced and distributed with the permission of The
+MITRE Corporation under the ATT&CK Terms of Use (https://attack.mitre.org).
+
+MITRE ATLAS data is (c) The MITRE Corporation and is licensed under the Apache License,
+Version 2.0 (https://github.com/mitre-atlas/atlas-data).
+
+mandante is not affiliated with or endorsed by The MITRE Corporation. No MITRE data file is
+included in this repository; scripts/check_tags.py reads local copies to verify the ids.

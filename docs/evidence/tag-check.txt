@@ -67,8 +67,10 @@ MDT-009 ai_agent_defense_evasion.yml
   ok   T1070.004 Indicator Removal: File Deletion [TA0005 Stealth]
   ok   T1690 Prevent Command History Logging [TA0112 Defense Impairment]
   ok   T1685 Disable or Modify Tools [TA0112 Defense Impairment]
+  ok   T1685.005 Disable or Modify Tools: Clear Windows Event Logs [TA0112 Defense Impairment]
+  ok   T1685.001 Disable or Modify Tools: Disable or Modify Windows Event Log [TA0112 Defense Impairment]
   ok   AML.T0138 Indicator Removal
-  ok   tags (7)
+  ok   tags (9)
 
 MDT-010 ai_agent_persistence_outside_agent.yml
   ok   T1546.004 Event Triggered Execution: Unix Shell Configuration Modification [TA0003 Persistence]
@@ -104,4 +106,4 @@ MDT-102 mr_ai_agent_untrusted_content_then_sensitive_action.yml
   ok   AML.T0051.001 LLM Prompt Injection: Indirect
   ok   tags (3)
 
-result: 0 problems in 15 rules (32 ATT&CK and 18 ATLAS references)
+result: 0 problems in 15 rules (34 ATT&CK and 18 ATLAS references)

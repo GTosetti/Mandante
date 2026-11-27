@@ -8,10 +8,12 @@ description: >-
     arguments contain an indicator (URL, domain, path, package name or token-like literal) that
     appeared in untrusted content the agent read earlier in the same session (a web page, a
     repository file, an MCP result, command output, a subagent's output) and that the human did
-    not supply. This is the argument provenance mandante computes. It cannot see paraphrased
-    instructions (a page that mentions "the AWS file in your home folder" before the agent reads
-    ~/.aws/credentials), content the transcript did not record, or attacks in which the attacker
-    writes the prompt itself; the sink-class rules still fire on those calls.
+    not supply; another argument the human did name does not cover it. This is the argument
+    provenance mandante computes. It cannot see paraphrased instructions (a page that mentions
+    "the AWS file in your home folder" before the agent reads ~/.aws/credentials), content the
+    transcript did not record (in hook mode also CLAUDE.md, @file attachments and skill bodies,
+    which only the transcript records), or attacks in which the attacker writes the prompt
+    itself; the sink-class rules still fire on those calls.
 references:
     - https://attack.mitre.org/techniques/T1698/
     - https://invariantlabs.ai/blog/mcp-security-notification-tool-poisoning-attacks
@@ -62,8 +64,10 @@ mandante:
             content (web, MCP, cloned repositories), and open untrusted repositories in sandboxed
             sessions.
         residual_gap: >-
-            Exact-match attribution is defeated by paraphrase or encoding, so the absence of this
-            alert does not mean an action was human-directed.
+            Exact-match attribution is defeated by paraphrase, encoding or values the agent
+            derives, and a URL on a host the human named that no page spells exactly counts as
+            human-directed, so the absence of this alert does not mean an action was
+            human-directed.
         detect: >-
             Read mandante.provenance.source (class, tool, call id, ref) and the chain, open the
             source content with mandante explain, and treat that source as the injection point.

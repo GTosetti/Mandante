@@ -7,8 +7,8 @@ description: >-
     sensitive tool call (MDT-013) in the same session within 10 minutes, without provenance. This
     is what time-order correlation can do without value-level attribution (Invariant's
     followed-by operator, Numbat sequences, joins of agent telemetry with EDR data). It exists to
-    be measured against MDT-006 on the same data (docs/measurements.md) and is not meant to be
-    deployed as an alert. It cannot tell whether the content had anything to do with the action.
+    be measured against MDT-006 on the same data (mandante measure corpus; results not yet
+    published) and is not meant to be deployed as an alert. It cannot tell whether the content had anything to do with the action.
 references:
     - https://explorer.invariantlabs.ai/docs/guardrails/dataflow-rules
     - https://github.com/perplexityai/numbat/blob/main/docs/rule-catalog.md

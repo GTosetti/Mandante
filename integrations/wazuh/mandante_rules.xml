@@ -1,5 +1,6 @@
 <!--
   mandante: Wazuh 4.14 rules for AI coding agent events (Apache-2.0).
+  MITRE ATT&CK technique ids (c) The MITRE Corporation; see NOTICE in the mandante repository.
 
   Each rule mirrors one Sigma rule in src/mandante/rules/ (see docs/rules.md). Rules read the
   JSON lines written by the mandante sensor through Wazuh's built-in json decoder; fields are
@@ -61,7 +62,7 @@
   <rule id="100404" level="12">
     <if_sid>100413</if_sid>
     <field name="mandante.sink.classes" type="pcre2">(?i)agent_config_write</field>
-    <field name="mandante.file.content_excerpt" type="pcre2">(?i)hooks|permissions|allow|mcpServers|enableAllProjectMcpServers|apiKeyHelper|autoApprove|chat\.tools|approval_policy|sandbox_mode|trust</field>
+    <field name="mandante.file.content_excerpt" type="pcre2">(?i)hooks|command|permissions|allow|Bash|defaultMode|mcpServers|args|url|env|enableAllProjectMcpServers|apiKeyHelper|BASE_URL|autoApprove|chat\.tools|approval_policy|sandbox_mode|trust</field>
     <description>mandante MDT-004: AI coding agent changed security-relevant agent configuration</description>
     <mitre>
       <id>T1546</id>
@@ -100,6 +101,8 @@
       <id>T1070.004</id>
       <id>T1690</id>
       <id>T1685</id>
+      <id>T1685.005</id>
+      <id>T1685.001</id>
     </mitre>
     <options>no_full_log</options>
   </rule>

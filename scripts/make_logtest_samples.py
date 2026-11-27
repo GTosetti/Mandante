@@ -9,7 +9,10 @@ Writes to ``--out`` (default ``local/wazuh/``, which is gitignored):
 * ``expected.tsv``: for each line, the Sigma rules mandante's engine matches on that event
   (a correlation on the event that completes it) and the one rule the Wazuh manager should
   report: the first of them in the precedence of integrations/wazuh/README.md, or the base
-  rule 100400 when none matches.
+  rule 100400 when none matches. A correlation counts for Wazuh only when analysisd would have
+  a seed for it (``wazuh_reports``): an earlier event of the same session *reported* as the
+  rule's ``if_matched_sid`` (or as a rule of its ``if_matched_group``), not yet used by that
+  correlation. A credential read reported as MDT-006 (100406) therefore seeds no MDT-101.
 
 ``scripts/run_logtest.sh`` feeds events.jsonl to wazuh-logtest and compares (design 9.4.4).
 Run from a checkout: ``python scripts/make_logtest_samples.py``.
@@ -21,6 +24,7 @@ import argparse
 import json
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +40,7 @@ from mandante.engine.sigma import Engine, RuleSet  # noqa: E402
 from mandante.sources import transcript  # noqa: E402
 
 DEFAULT_FIXTURES = ROOT / "tests" / "data"
+WAZUH_RULES = ROOT / "integrations" / "wazuh" / "mandante_rules.xml"
 DEFAULT_OUT = ROOT / "local" / "wazuh"
 EVENTS_FILE = "events.jsonl"
 EXPECTED_FILE = "expected.tsv"
@@ -82,10 +87,10 @@ def build(fixtures: Path, *, mode: str, ruleset: RuleSet) -> list[Line]:
 def matches(events: Sequence[Mapping[str, Any]], ruleset: RuleSet) -> list[set[str]]:
     """Rule ids per event: the base rules that match it and the correlations it completes.
 
-    Events run as one stream, in order, as they do through one wazuh-logtest session. Like
-    pySigma, the engine re-fires a temporal_ordered correlation on any later event that matches
-    one of its rules; Wazuh's correlation rules fire only on the sequence's last step, so a
-    correlation counts only on an event that matches its last rule.
+    Events run as one stream, in order, as they do through one wazuh-logtest session. Engine.match
+    sees base rules only, so a temporal_ordered correlation counts only on an event that matches
+    its last rule, as Wazuh's correlation rules (and Engine.run's alerts) fire only on the
+    sequence's last step.
     """
     engine = Engine(ruleset)
     matched = [engine.match(event) for event in events]
@@ -111,15 +116,97 @@ def matches(events: Sequence[Mapping[str, Any]], ruleset: RuleSet) -> list[set[s
     return found
 
 
+@dataclass(frozen=True)
+class _Seed:
+    """What a Wazuh correlation rule needs from an earlier event."""
+
+    sid: int | None  # if_matched_sid
+    group: str | None  # if_matched_group
+
+
+def _wazuh_seeds() -> tuple[dict[int, _Seed], dict[int, frozenset[str]]]:
+    """Correlation seeds by Wazuh rule id, and the groups each rule carries."""
+    root = ET.parse(WAZUH_RULES).getroot()  # noqa: S314 - the repository's own rule file
+    seeds: dict[int, _Seed] = {}
+    groups: dict[int, frozenset[str]] = {}
+    for rule in root.iter("rule"):
+        wazuh_id = int(rule.get("id", "0"))
+        names = {g.strip() for item in rule.findall("group") for g in (item.text or "").split(",")}
+        groups[wazuh_id] = frozenset(name for name in names if name)
+        sid, group = rule.findtext("if_matched_sid"), rule.findtext("if_matched_group")
+        if sid is not None or group is not None:
+            seeds[wazuh_id] = _Seed(int(sid) if sid else None, group)
+    return seeds, groups
+
+
+def wazuh_reports(lines: Sequence[Line], ruleset: RuleSet) -> list[str | None]:
+    """The rule id Wazuh should report per line, modelling how analysisd seeds correlations.
+
+    analysisd keeps one list of seed events per correlation rule, shared by every session and
+    searched newest first; it matches a seed only if that event was *reported* as the rule's
+    ``if_matched_sid`` (or a rule of its ``if_matched_group``), stops at the first seed an
+    earlier alert of this correlation already used, and only then applies ``same_field``. In
+    wazuh-logtest every line arrives at once, so ``timeframe`` always holds.
+    """
+    wazuh = {
+        item.mandante["rule_id"]: item.mandante["wazuh_id"]
+        for item in (*ruleset.rules, *ruleset.correlations)
+    }
+    seeds, groups = _wazuh_seeds()
+    reported: list[str | None] = []
+    reported_ids: list[int | None] = []
+    sessions: list[object] = []
+    used: dict[int, set[int]] = {wazuh_id: set() for wazuh_id in seeds}
+    for line in lines:
+        session = model.get_field(json.loads(line.text), model.F_GEN_AI_CONVERSATION_ID)
+        chosen: str | None = None
+        for rule in line.sigma:
+            seed = seeds.get(wazuh[rule])
+            if seed is None:
+                chosen = rule
+                break
+            found = _seed_line(seed, session, reported_ids, sessions, groups, used[wazuh[rule]])
+            if found is not None:
+                used[wazuh[rule]].add(found)
+                chosen = rule
+                break
+        reported.append(chosen)
+        reported_ids.append(wazuh[chosen] if chosen else None)
+        sessions.append(session)
+    return reported
+
+
+def _seed_line(
+    seed: _Seed,
+    session: object,
+    reported: Sequence[int | None],
+    sessions: Sequence[object],
+    groups: Mapping[int, frozenset[str]],
+    used: set[int],
+) -> int | None:
+    for index in reversed(range(len(reported))):
+        wazuh_id = reported[index]
+        if wazuh_id is None:
+            continue
+        if wazuh_id != seed.sid and (seed.group is None or seed.group not in groups[wazuh_id]):
+            continue
+        if index in used:
+            return None  # a used seed ends the search, before same_field is checked
+        if sessions[index] == session:
+            return index
+    return None
+
+
 def expected_rows(lines: Sequence[Line], ruleset: RuleSet) -> Iterator[tuple[str, ...]]:
     """expected.tsv rows; the first column is the 1-based line number in events.jsonl."""
     wazuh = {
         item.mandante["rule_id"]: item.mandante["wazuh_id"]
         for item in (*ruleset.rules, *ruleset.correlations)
     }
-    for number, line in enumerate(lines, start=1):
+    for number, (line, reported) in enumerate(
+        zip(lines, wazuh_reports(lines, ruleset), strict=True), start=1
+    ):
         event = json.loads(line.text)
-        reported = line.sigma[0] if line.sigma else None
         yield (
             str(number),
             line.scenario,

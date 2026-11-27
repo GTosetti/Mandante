@@ -87,7 +87,11 @@ MDT-102, MDT-005, MDT-013, MDT-011, MDT-012.
 For example, an untrusted credential read matches MDT-003, MDT-006 and MDT-013 in Sigma; Wazuh
 reports 100406. The static test checks this order against a model of that evaluation for every
 combination of the values the rules test. The Wazuh parity measurement (design section 9.4)
-compares the Wazuh rule with the first Sigma match in this order.
+compares the Wazuh rule with the first Sigma match in this order that Wazuh can raise: a
+correlation counts only when analysisd would hold a seed for it (next paragraphs, modelled by
+`wazuh_reports` in `scripts/make_logtest_samples.py`). On scenario s01 Wazuh therefore reports
+100406 (MDT-006) for the upload, where `mandante scan` also raises MDT-101: the credential read
+before it was reported as 100406, not 100403, so it seeds no 100421.
 
 **Correlation seeds.** `if_matched_sid` only sees earlier events that Wazuh *reported* as that
 rule. 100421 therefore misses a credential read that Wazuh reported as something higher, such as
@@ -98,9 +102,18 @@ so it sees every untrusted content load.
 **One event cannot follow itself.** A single shell pipeline that reads a credential file and
 sends it out is one event: Sigma engines may match MDT-101 on it, Wazuh cannot.
 
-**Seeds are used once.** After a correlation alert, analysisd does not reuse its seed event for
-another alert of the same or lower level; pySigma's matcher fires again on each later
-qualifying event in the window.
+**Seeds are used once, and a used seed hides older ones.** After a correlation alert,
+analysisd does not reuse its seed event for another alert of the same or lower level. Its seed
+list is kept per rule (or group), shared by every agent and session, and searched newest first;
+the search stops at the first seed an alert of the same or higher level already used, and
+`same_field` is checked only after that. So a used seed also hides older unused seeds of
+*other* sessions within the timeframe: if session B reads credentials, then session A reads
+credentials and sends data out (100421), B's later egress raises no 100421, although B's read
+was reported as 100403. pySigma and `mandante scan` are not affected: pySigma's matcher fires
+again on each later qualifying event in the window, and `mandante scan` alerts on every event
+that completes an ordered correlation's sequence (see [docs/engine.md](../../docs/engine.md)).
+Wazuh rule XML cannot give each session its own seed list, so this is a limit of the ruleset,
+not something a rule change can fix.
 
 **Time.** `timeframe="600"` counts the time the manager received the events, not
 `@timestamp`. Replaying old logs in bulk compresses time.
@@ -134,6 +147,10 @@ These points need the logtest run to confirm:
 
 - the evaluation order of sibling rules (descending level, then file order);
 - that a seed event is not reused after a correlation alert;
+- that a seed already used by a correlation hides older unused seeds of other sessions (100421
+  and 100422), because the seed lists are global and the used-seed check comes before
+  `same_field` (the expected rules of `make_logtest_samples.py` assume it; the committed
+  scenarios never interleave sessions, so run_logtest.sh does not exercise it yet);
 - how the json decoder presents array fields to `<field>` (the patterns work for both forms);
 - ATT&CK v19 and v20 ids (T1685, T1690, T1698, T1700) may be missing from the MITRE database
   bundled with Wazuh 4.14, in which case analysisd warns at start-up and the alert's

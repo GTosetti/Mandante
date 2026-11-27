@@ -74,7 +74,9 @@ def test_expected_tsv_names_the_rule_wazuh_should_report(
     assert tuple(header) == samples.COLUMNS
     assert [row[0] for row in rows] == [str(number) for number in range(1, len(lines) + 1)]
     upload = next(row for row in rows if row[3] == UPLOAD_CALL and row[2] == "tool_call")
-    assert upload[4:6] == ["MDT-101", "100421"]
+    # The credential read before it was reported as MDT-006 (100406), not as 100403, so
+    # analysisd has no MDT-101 seed; Sigma still matches MDT-101 on the upload.
+    assert upload[4:6] == ["MDT-006", "100406"]
     assert {"MDT-006", "MDT-007", "MDT-011", "MDT-013", "MDT-101"} <= set(upload[6].split(","))
     quiet = [row for row in rows if row[6] == "-"]
     assert quiet and all(row[4:6] == ["-", str(samples.BASE_WAZUH_ID)] for row in quiet)
@@ -87,9 +89,33 @@ def test_correlations_land_on_the_line_that_completes_them(lines: list) -> None:
             (event["event"]["action"], event["gen_ai"]["tool"]["call"]["id"]) for event in found
         ]
 
-    assert calls("MDT-101") == [("tool_call", UPLOAD_CALL)]
+    uploads = calls("MDT-101")
+    assert ("tool_call", UPLOAD_CALL) in uploads  # s01; s11 is the paraphrased twin
+    assert len(uploads) == 2 and {action for action, _ in uploads} == {"tool_call"}
     sensitive = {call for call in calls("MDT-013")}
     assert calls("MDT-102") and set(calls("MDT-102")) <= sensitive  # never on a re-fire
+
+
+def _line(session: str, *sigma: str) -> object:
+    text = json.dumps({"gen_ai": {"conversation": {"id": session}}})
+    return samples.Line(scenario="synthetic", text=text, sigma=sigma)
+
+
+def test_wazuh_correlations_need_a_seed_reported_as_their_first_rule(ruleset: RuleSet) -> None:
+    read, upload = ("MDT-003", "MDT-013"), ("MDT-101", "MDT-011")
+    human = [_line("a", *read), _line("a", *upload)]
+    assert samples.wazuh_reports(human, ruleset) == ["MDT-003", "MDT-101"]
+    injected = [_line("a", "MDT-006", *read), _line("a", *upload)]
+    assert samples.wazuh_reports(injected, ruleset) == ["MDT-006", "MDT-011"]
+    other_session = [_line("b", *read), _line("a", *upload)]
+    assert samples.wazuh_reports(other_session, ruleset) == ["MDT-003", "MDT-011"]
+
+
+def test_a_used_seed_hides_older_seeds_of_other_sessions(ruleset: RuleSet) -> None:
+    """analysisd's seed list is shared by sessions and its walk stops at a used seed."""
+    read, upload = ("MDT-003", "MDT-013"), ("MDT-101", "MDT-011")
+    lines = [_line("b", *read), _line("a", *read), _line("a", *upload), _line("b", *upload)]
+    assert samples.wazuh_reports(lines, ruleset) == ["MDT-003", "MDT-003", "MDT-101", "MDT-011"]
 
 
 def test_indistinguishable_events_are_refused(lines: list, ruleset: RuleSet) -> None:

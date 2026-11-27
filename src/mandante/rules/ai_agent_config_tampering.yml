@@ -4,13 +4,19 @@ name: ai_agent_config_tampering
 status: experimental
 description: >-
     Detects a Write or Edit to an agent configuration file (Claude Code settings, .mcp.json,
-    ~/.claude.json, Cursor, Codex, Gemini or VS Code settings) whose new content mentions a key
-    that controls execution or approval: hooks, permissions and allow lists, MCP server
-    definitions, apiKeyHelper, auto-approval, approval or sandbox policy, or trust settings. The
-    rule sees the first 4,096 characters of the new content of file-tool writes. It does not see
-    configuration written by shell commands (no excerpt is recorded; MDT-013 still fires), keys
-    beyond the excerpt, or edits made outside the agent. Matching is by substring, so a key word
-    inside an unrelated value also matches.
+    ~/.claude.json, Cursor, Codex, Gemini or VS Code settings) whose new text mentions a key or
+    value that controls execution or approval: hooks and their commands, permissions, allow
+    lists and Bash rules, the default permission mode, MCP server definitions with their
+    command, args, url and env, apiKeyHelper, a base URL override, auto-approval, approval or
+    sandbox policy, or trust settings. The rule sees the first 4,096 characters of the new text
+    of file-tool writes; for Edit and MultiEdit that is only the replacement text, not the
+    resulting file, so an edit inside an existing block whose replacement repeats none of these
+    words is missed (MDT-013 still fires). It does not see configuration written by shell
+    redirects or in-place editors (no excerpt is recorded; MDT-013 still fires), removals of
+    configuration (an Edit that deletes a hooks block, or rm/mv of the file: MDT-013 fires, and
+    MDT-006 when the path came from untrusted content), keys beyond the excerpt, or edits made
+    outside the agent. Matching is by substring, so a key word inside an unrelated value also
+    matches.
 references:
     - https://code.claude.com/docs/en/settings
     - https://github.com/anthropics/claude-code/security/advisories/GHSA-4fgq-fpq9-mr3g
@@ -34,11 +40,18 @@ detection:
     selection_key:
         mandante.file.content_excerpt|contains:
             - hooks
+            - command
             - permissions
             - allow
+            - Bash
+            - defaultMode
             - mcpServers
+            - args
+            - url
+            - env
             - enableAllProjectMcpServers
             - apiKeyHelper
+            - BASE_URL
             - autoApprove
             - chat.tools
             - approval_policy
