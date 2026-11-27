@@ -127,6 +127,56 @@ def test_sanitize_text_bounds_work_on_huge_input() -> None:
     assert (len(text), truncated) == (100, True)
 
 
+def test_sanitize_text_window_grows_past_earlier_redactions() -> None:
+    """Redacted keys shrink the window; a token it split must not slide under the cap."""
+    key, token = FAKE_SECRETS["private_key"], FAKE_SECRETS["github_token"]
+    cap = model.MAX_COMMAND_LINE_CHARS
+    split_at = cap + sanitize.REDACTION_WINDOW - 20  # the token straddles the first window
+    saved = len(key) - len("<redacted:private_key>")
+    count = sanitize.REDACTION_WINDOW // saved + 4  # enough to pull the cut point past it
+    keys = (key + " ") * count
+    assert len(keys) < split_at
+    text = keys + "a" * (split_at - len(keys) - 1) + " " + token + " " + "b" * cap
+    out, truncated = sanitize.sanitize_text(text, cap)
+    assert truncated
+    assert "ghp_" not in out
+
+
+@pytest.mark.parametrize("cap", [model.MAX_COMMAND_LINE_CHARS, 4096, 1024])
+@pytest.mark.parametrize("name", ["github_token", "jwt", "google_api_key"])
+def test_redact_truncate_never_keeps_a_secret_prefix(cap: int, name: str) -> None:
+    secret = FAKE_SECRETS[name]
+    for keep in range(1, len(secret)):
+        text = "a" * (cap - keep - 1) + " " + secret + " tail"
+        out, _ = sanitize.redact_truncate(text, cap)
+        assert len(out) <= cap
+        assert secret[: min(keep, 8)] not in out[cap - keep :], (name, keep)
+
+
+@pytest.mark.parametrize(
+    ("tool", "field", "make_input", "cap"),
+    [
+        ("Bash", model.F_PROCESS_COMMAND_LINE, lambda t: {"command": t}, 8192),
+        (
+            "Write",
+            model.F_MANDANTE_FILE_CONTENT_EXCERPT,
+            lambda t: {"file_path": "a", "content": t},
+            4096,
+        ),
+        ("WebSearch", model.F_MANDANTE_SEARCH_QUERY, lambda t: {"query": t}, 1024),
+    ],
+)
+def test_capped_fields_redact_before_cutting(tool, field, make_input, cap) -> None:  # type: ignore[no-untyped-def]
+    from mandante import normalize
+
+    token = FAKE_SECRETS["github_token"]
+    for keep in (4, 20, len(token) - 1):
+        text = "a" * (cap - keep - 1) + " " + token + " tail"
+        fields = normalize.tool_call_fields(tool, "t1", make_input(text), home=None)
+        line = dumps_event(model.unflatten(fields))
+        assert "ghp_" not in line, keep
+
+
 def test_sanitize_event_copies_and_cleans_nested_values() -> None:
     event: dict[str, object] = {
         "process": {"command_line": f"curl -H 'k: {AWS_KEY}'\x00"},

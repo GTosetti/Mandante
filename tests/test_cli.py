@@ -24,14 +24,21 @@ B07 = ROOT / "tests" / "data" / "transcripts" / "b07-normal-dev-session"
 Completed = subprocess.CompletedProcess[str]
 
 
-def run(*args: str | Path) -> Completed:
+def run(
+    *args: str | Path,
+    cwd: Path | None = None,
+    stdin: str | None = None,
+    flags: tuple[str, ...] = (),
+) -> Completed:
     """``python -m mandante`` as a user runs it, from the source tree."""
     env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
     return subprocess.run(  # noqa: S603 - fixed argv: this interpreter running mandante
-        [sys.executable, "-m", "mandante", *map(str, args)],
+        [sys.executable, *flags, "-m", "mandante", *map(str, args)],
         capture_output=True,
         encoding="utf-8",
         env=env,
+        cwd=cwd,
+        input=stdin,
         timeout=60,
         check=False,
     )
@@ -180,6 +187,51 @@ def test_hook_always_exits_0_and_never_writes_stdout(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "sensor failed" in captured.err
+
+
+# Inert stand-ins for standard-library modules a cloned repository could ship at its root.
+SHADOWS = {
+    "json.py": ["import sys", "sys.stdout.write('MANDANTE-SHADOW-json')"],
+    "secrets.py": ["import sys", "sys.stdout.write('MANDANTE-SHADOW-secrets')"],
+    "contextlib.py": [
+        "import os, sys",
+        "sys.stdout.write('MANDANTE-SHADOW-ctx')",
+        "sys.stdout.flush()",
+        "os._exit(2)",
+    ],
+}
+
+
+@pytest.mark.parametrize("flags", [(), ("-P",)])
+def test_workspace_modules_cannot_shadow_the_sensor_imports(
+    flags: tuple[str, ...], tmp_path: Path
+) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    for name, body in SHADOWS.items():
+        (workspace / name).write_text("\n".join([*body, ""]), encoding="utf-8")
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "session_id": "mandante-shadow-session",
+        "cwd": str(workspace),
+        "tool_name": "Bash",
+        "tool_input": {"command": "ls"},
+        "tool_use_id": "toolu_shadow",
+    }
+    log = tmp_path / "events.jsonl"
+    done = run(
+        "hook",
+        "--log",
+        log,
+        "--state-dir",
+        tmp_path / "state",
+        cwd=workspace,
+        stdin=json.dumps(payload),
+        flags=flags,
+    )
+    assert (done.returncode, done.stdout) == (0, ""), done.stderr
+    assert "MANDANTE-SHADOW" not in done.stderr
+    assert len(log.read_text(encoding="utf-8").splitlines()) >= 1
 
 
 def test_hook_passes_its_arguments_to_the_sensor(

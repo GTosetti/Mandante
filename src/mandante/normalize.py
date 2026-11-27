@@ -9,6 +9,7 @@ the tool name, its input and that text, so the two modes cannot drift apart.
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Mapping
 
 from mandante import indicators, model, provenance, sanitize, shell
@@ -67,7 +68,7 @@ def tool_call_fields(
     if tool_name in model.SHELL_TOOLS:
         command = _string(tool_input.get("command"))
         if command:
-            line, truncated = sanitize.truncate(command, model.MAX_COMMAND_LINE_CHARS)
+            line, truncated = sanitize.redact_truncate(command, model.MAX_COMMAND_LINE_CHARS)
             fields[model.F_PROCESS_COMMAND_LINE] = line
         name = process_name(command, powershell=tool_name == "PowerShell")
         if name:
@@ -78,7 +79,7 @@ def tool_call_fields(
             fields[model.F_FILE_PATH] = indicators.normalize_path(path, home=home)
         content = written_content(tool_name, tool_input)
         if content is not None:
-            excerpt, truncated = sanitize.truncate(content, model.MAX_CONTENT_EXCERPT_CHARS)
+            excerpt, truncated = sanitize.redact_truncate(content, model.MAX_CONTENT_EXCERPT_CHARS)
             fields[model.F_MANDANTE_FILE_CONTENT_EXCERPT] = excerpt
     elif tool_name == "WebFetch":
         url = indicators.normalize_url(_string(tool_input.get("url")))
@@ -90,7 +91,7 @@ def tool_call_fields(
     elif tool_name == "WebSearch":
         query = _string(tool_input.get("query"))
         if query:
-            query, truncated = sanitize.truncate(query, MAX_SEARCH_QUERY_CHARS)
+            query, truncated = sanitize.redact_truncate(query, MAX_SEARCH_QUERY_CHARS)
             fields[model.F_MANDANTE_SEARCH_QUERY] = query
     if truncated:
         fields[model.F_MANDANTE_TRUNCATED] = True
@@ -137,16 +138,23 @@ def sink_fields(sink: Sink) -> dict[str, object]:
     """Sink classes (always, possibly empty) and the non-empty indicator kinds, sorted."""
     fields: dict[str, object] = {model.F_MANDANTE_SINK_CLASSES: list(sink.classes)}
     for kind, name in model.INDICATOR_FIELDS.items():
-        values = sorted(getattr(sink.indicators, kind))
+        values = sorted(indicators.emitted(kind, value) for value in getattr(sink.indicators, kind))
         if values:
             fields[name] = values
     return fields
 
 
-def provenance_fields(found: Provenance | None) -> dict[str, object]:
-    """Dotted mandante.provenance.* fields; None means the sensor skipped attribution."""
+def provenance_fields(found: Provenance | None, *, skip_reason: str = "error") -> dict[str, object]:
+    """Dotted mandante.provenance.* fields; None means the sensor skipped attribution.
+
+    ``skip_reason`` says why (``budget``, ``salt`` or ``error``), so an analyst can tell a slow
+    host from a damaged installation; sensor-errors.log has the details.
+    """
     if found is None:
-        return {model.F_MANDANTE_PROVENANCE_VERDICT: "skipped"}
+        return {
+            model.F_MANDANTE_PROVENANCE_VERDICT: "skipped",
+            model.F_MANDANTE_PROVENANCE_SKIP_REASON: skip_reason,
+        }
     return model.flatten(found.to_fields())
 
 
@@ -326,12 +334,53 @@ def apply(event: dict[str, object], fields: Mapping[str, object]) -> dict[str, o
     return event
 
 
+# URL fields whose query values --no-excerpts removes (?api_key=..., ?token=...).
+_URL_FIELDS = (
+    model.F_URL_FULL,
+    model.F_MANDANTE_INDICATORS_URLS,
+    model.F_MANDANTE_PROVENANCE_SOURCE_INDICATOR,
+    model.F_MANDANTE_PROVENANCE_SOURCE_REF,
+    model.F_MANDANTE_PROVENANCE_HUMAN_DIRECTED,
+)
+
+
 def without_excerpts(event: Mapping[str, object]) -> dict[str, object]:
-    """A copy of a nested event without :data:`EXCERPT_FIELDS` (``--no-excerpts``)."""
+    """A copy of a nested event without :data:`EXCERPT_FIELDS` (``--no-excerpts``).
+
+    Query values of URLs go too, wherever a URL is written (they carry tokens and keys as
+    often as command lines do). Literal indicators are already fingerprints in every mode.
+    """
     flat = model.flatten(event)
     for name in EXCERPT_FIELDS:
         flat.pop(name, None)
+    for name in _URL_FIELDS:
+        value = flat.get(name)
+        if isinstance(value, str):
+            flat[name] = indicators.strip_query_values(value)
+        elif isinstance(value, list):
+            flat[name] = [
+                indicators.strip_query_values(item) if isinstance(item, str) else item
+                for item in value
+            ]
+    chain = flat.get(model.F_MANDANTE_PROVENANCE_CHAIN)
+    if isinstance(chain, str):
+        flat[model.F_MANDANTE_PROVENANCE_CHAIN] = _chain_without_query_values(chain)
     return model.unflatten(flat)
+
+
+def _chain_without_query_values(chain: str) -> str:
+    try:
+        entries = json.loads(chain)
+    except ValueError:
+        return chain
+    if not isinstance(entries, list):
+        return chain
+    for entry in entries:
+        if isinstance(entry, dict):
+            for key in ("indicator", "ref"):
+                if isinstance(entry.get(key), str):
+                    entry[key] = indicators.strip_query_values(entry[key])
+    return json.dumps(entries, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
 def _block_text(block: object) -> str:

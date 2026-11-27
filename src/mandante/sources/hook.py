@@ -12,7 +12,12 @@ A hook process sees one payload and exits, so what provenance needs is kept per 
 state directory, keyed by a sanitized session id:
 
 - ``<id>.jsonl``: one line per source (design 7.6) holding salted sha256 hashes of its
-  indicators, never content or plaintext indicators; plus one line per subagent start;
+  indicators, never content or plaintext indicators; plus one line per subagent start. Past
+  MAX_STATE_BYTES only its last MAX_STATE_BYTES are read, and the tool call says so
+  (``mandante.provenance.state_truncated``);
+- ``<id>.prompts.jsonl``: a copy of the human and delegated prompt lines and the subagent
+  starts, read in full when the main file is cut, so human precedence and subagent scoping
+  survive a long session;
 - ``<id>.seq``: one byte per emitted event, so ``event.sequence`` follows arrival order;
 - ``<id>.mode``: the main conversation's last permission mode.
 
@@ -52,7 +57,9 @@ SALT_BYTES = 32
 MAX_SESSION_FILE_ID = 128
 ERROR_LOG_NAME = "sensor-errors.log"
 SALT_NAME = "salt"
-STATE_SUFFIXES = (".jsonl", ".seq", ".mode")
+MAX_PROMPT_STATE_BYTES = 4 * 1024 * 1024
+STATE_SUFFIXES = (".prompts.jsonl", ".jsonl", ".seq", ".mode")
+_PROMPT_CLASSES = frozenset({"human", "delegated"})
 
 _TOOL_EVENTS = frozenset({"PreToolUse", "PostToolUse", "PostToolUseFailure"})
 HANDLED_EVENTS = frozenset(
@@ -254,6 +261,7 @@ class _Sensor:
     ts: str
     deadline: float
     log_path: Path
+    _failure: str = "error"  # why the last analysis step returned nothing (skip_reason)
 
     def run(self) -> list[dict]:
         hook = self.hook
@@ -322,12 +330,18 @@ class _Sensor:
             lambda: sinks.classify(name, hook.tool_input, workspace=hook.cwd, home=None),
         )
         found = None
+        reason = self._failure
         if sink is not None:
             normalize.apply(event, normalize.sink_fields(sink))
             salt = self._salt()
-            if salt is not None:
+            if salt is None:
+                reason = "salt"
+            else:
                 found = self._within_budget("attribution", lambda: self._attribute(sink, salt))
-        normalize.apply(event, normalize.provenance_fields(found))
+                reason = self._failure
+        normalize.apply(event, normalize.provenance_fields(found, skip_reason=reason))
+        if found is not None and self.state.truncated:
+            model.set_field(event, model.F_MANDANTE_PROVENANCE_STATE_TRUNCATED, True)
         prompt = normalize.delegated_prompt(name, hook.tool_input, workspace=hook.cwd)
         if prompt is not None:
             # The subagent's first prompt, recorded as its transcript records it: only the
@@ -396,6 +410,7 @@ class _Sensor:
         try:
             return _run_until(work, self.deadline - WRITE_RESERVE_SECONDS)
         except Exception as exc:
+            self._failure = "budget" if isinstance(exc, BudgetExceeded) else "error"
             _record_error(self.log_path, f"{self.hook.event} {step}", exc)
             return None
 
@@ -536,14 +551,15 @@ class _State:
         self.directory = directory
         self.stem = state_file_id(session_id)
         self._salt: bytes | None = None
+        self.truncated = False  # the last read() saw only the tail of the source file
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def path(self, suffix: str) -> Path:
         return self.directory / f"{self.stem}{suffix}"
 
     def next_sequence(self, count: int) -> int:
-        """Reserve ``count`` consecutive event sequences; appends are atomic on POSIX."""
-        fd = _open(self.path(".seq"), os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+        """Reserve ``count`` consecutive event sequences (atomic appends, see emit.open_append)."""
+        fd = emit.open_append(self.path(".seq"))
         try:
             os.write(fd, b"." * count)
             return os.lseek(fd, 0, os.SEEK_CUR) - count
@@ -569,25 +585,32 @@ class _State:
             os.close(fd)
 
     def append(self, line: Mapping[str, object]) -> None:
-        data = json.dumps(line, ensure_ascii=True, separators=(",", ":")) + "\n"
-        fd = _open(self.path(".jsonl"), os.O_WRONLY | os.O_CREAT | os.O_APPEND)
-        try:
-            os.write(fd, data.encode("ascii"))  # one write per line: no interleaving on POSIX
-        finally:
-            os.close(fd)
+        data = (json.dumps(line, ensure_ascii=True, separators=(",", ":")) + "\n").encode("ascii")
+        _append(self.path(".jsonl"), data)
+        if line.get("class") in _PROMPT_CLASSES or "agent_start" in line:
+            _append(self.path(".prompts.jsonl"), data)
 
     def read(self) -> list[dict]:
-        """The session's state lines, in the order they were written."""
-        data = _read_capped(self.path(".jsonl"), MAX_STATE_BYTES)
-        lines: list[dict] = []
-        for raw in (data or b"").splitlines():
-            try:
-                line = json.loads(raw)
-            except (ValueError, RecursionError):
-                continue  # a torn or damaged line costs that line only
-            if isinstance(line, dict):
-                lines.append(line)
-        return lines
+        """The session's state lines, in the order they were written.
+
+        A session can outgrow MAX_STATE_BYTES (about 17,000 typical sources, or 2,400 padded to
+        the 200-indicator cap). Refusing the file then would leave every later call of the
+        session unattributed, so the last MAX_STATE_BYTES are read instead and ``truncated``
+        is set. Older untrusted sources are no longer searched; older prompts and subagent
+        starts come from the prompts file, so a value the human named stays human-directed.
+        """
+        data, self.truncated = _read_tail(self.path(".jsonl"), MAX_STATE_BYTES)
+        lines = _parse_lines(data)
+        if not self.truncated:
+            return lines
+        first = next((line["seq"] for line in lines if isinstance(line.get("seq"), int)), None)
+        prompts, _ = _read_tail(self.path(".prompts.jsonl"), MAX_PROMPT_STATE_BYTES)
+        older = [
+            line
+            for line in _parse_lines(prompts)
+            if first is None or (isinstance(line.get("seq"), int) and line["seq"] < first)
+        ]
+        return older + lines
 
     def salt(self) -> bytes:
         """The installation's random salt, created 0600 on first use."""
@@ -608,6 +631,41 @@ def _open(path: Path, flags: int) -> int:
     if not _NOFOLLOW and path.is_symlink():
         raise OSError(f"refusing to follow a symlink: {path.name}")
     return os.open(path, flags | _NOFOLLOW | _BINARY, 0o600)
+
+
+def _append(path: Path, data: bytes) -> None:
+    fd = emit.open_append(path)
+    try:
+        os.write(fd, data)  # one atomic append per line (emit.open_append)
+    finally:
+        os.close(fd)
+
+
+def _read_tail(path: Path, cap: int) -> tuple[bytes, bool]:
+    """The last ``cap`` bytes of a line file, from its first whole line; and whether it was cut."""
+    try:
+        fd = _open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return b"", False
+    with os.fdopen(fd, "rb") as handle:
+        size = os.fstat(handle.fileno()).st_size
+        if size <= cap:
+            return handle.read(cap + 1), False
+        handle.seek(size - cap)
+        data = handle.read(cap)
+    return data.partition(b"\n")[2], True
+
+
+def _parse_lines(data: bytes) -> list[dict]:
+    lines: list[dict] = []
+    for raw in data.splitlines():
+        try:
+            line = json.loads(raw)
+        except (ValueError, RecursionError):
+            continue  # a torn or damaged line costs that line only
+        if isinstance(line, dict):
+            lines.append(line)
+    return lines
 
 
 def _read_capped(path: Path, cap: int) -> bytes | None:
@@ -756,7 +814,7 @@ def _record_error(log_path: Path | None, context: str, exc: BaseException) -> No
     with contextlib.suppress(Exception):
         path = log_path.parent / ERROR_LOG_NAME
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd = _open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+        fd = emit.open_append(path)
         try:
             if os.fstat(fd).st_size >= MAX_ERROR_LOG_BYTES:
                 return

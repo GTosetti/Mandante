@@ -77,16 +77,52 @@ def truncate(text: str, max_chars: int) -> tuple[str, bool]:
     return text[:max_chars], True
 
 
+def redact_truncate(text: str, max_chars: int) -> tuple[str, bool]:
+    """Redact catalog secrets, then cut to ``max_chars``; returns ``(text, truncated?)``.
+
+    Field caps must be applied this way, never with ``truncate`` on raw text: a cut through a
+    secret leaves a prefix that no longer matches its pattern (a ``ghp_`` token one character
+    short, a JWT without its second dot) and would reach the event unredacted. No escaping is
+    done here, because caps apply before escaping.
+    """
+    if max_chars < 0:
+        raise ValueError("max_chars must be >= 0")
+    redacted, cut = _redacted_prefix(text, max_chars)
+    redacted, short = truncate(redacted, max_chars)
+    return redacted, cut or short
+
+
+def _redacted_prefix(text: str, max_chars: int) -> tuple[str, bool]:
+    """Redacted text that covers at least the first ``max_chars`` characters of the result.
+
+    Only a window of the input is redacted, so a hostile megabyte costs bounded work. A secret
+    split by the window's end lies in the window's last REDACTION_WINDOW characters, which stay
+    unchanged by redaction; once the redacted window is at least ``max_chars`` +
+    REDACTION_WINDOW long, that fragment lies past the cut. Earlier redactions shorten the
+    text, so the window doubles until that holds (or covers the whole input).
+    """
+    window = max_chars + REDACTION_WINDOW
+    while True:
+        part = text[:window]
+        redacted = redact(part)
+        if len(part) == len(text) or len(redacted) >= max_chars + REDACTION_WINDOW:
+            return redacted, len(part) < len(text)
+        window *= 2
+
+
 def sanitize_text(text: str, max_chars: int | None = None) -> tuple[str, bool]:
     """Redact, escape and truncate one string; returns ``(safe text, truncated?)``.
 
     Text far beyond ``max_chars`` is cut before redaction, keeping a window wider than any
-    secret, so a hostile megabyte string costs bounded work without leaking a split secret.
+    secret (grown when earlier redactions shorten it), so a hostile megabyte string costs
+    bounded work without leaking a split secret.
     """
     truncated = False
-    if max_chars is not None and len(text) > max_chars + REDACTION_WINDOW:
-        text, truncated = text[: max_chars + REDACTION_WINDOW], True
-    text = escape_controls(redact(text))
+    if max_chars is None:
+        text = redact(text)
+    else:
+        text, truncated = _redacted_prefix(text, max_chars)
+    text = escape_controls(text)
     if max_chars is not None:
         text, cut = truncate(text, max_chars)
         truncated = truncated or cut

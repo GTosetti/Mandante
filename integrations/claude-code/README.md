@@ -1,7 +1,7 @@
 # Claude Code hook sensor
 
 `settings.hook.json` registers mandante's live sensor for six Claude Code hook events. Each
-time one fires, Claude Code starts `python -m mandante hook`, which reads the event's JSON
+time one fires, Claude Code starts `python -I -m mandante hook`, which reads the event's JSON
 payload from stdin, appends one normalized event to a local JSON Lines file and exits. The
 sensor never evaluates rules, never answers the hook and never blocks the agent: detection
 happens later, in `mandante scan` or in a SIEM that reads the file (see
@@ -31,20 +31,28 @@ Any other event exits at once. Field meanings are in
    ```
 
    On Windows the interpreter is `~/.venvs/mandante/Scripts/python.exe`. The only runtime
-   dependency is PyYAML, installed from the hash-pinned `requirements/runtime.txt`.
+   dependency is PyYAML, installed from the hash-pinned `requirements/runtime.txt`. The second
+   command builds the package with setuptools, which pip fetches without hash checking
+   (a known gap, see [SECURITY.md](../../SECURITY.md#supply-chain)).
 
 2. Check that the sensor starts and stays quiet. An empty payload is an event the sensor does
    not handle, so it must print nothing and exit 0:
 
    ```sh
-   echo '{}' | ~/.venvs/mandante/bin/python -m mandante hook; echo "exit $?"
+   echo '{}' | ~/.venvs/mandante/bin/python -I -m mandante hook; echo "exit $?"
    ```
 
 3. Merge the `hooks` object of [`settings.hook.json`](settings.hook.json) into your user
    settings, `~/.claude/settings.json`. Merge, do not replace: if the file already has a
    `hooks` key, append mandante's entries to the list of each event. In every `command`,
    replace `python` with the absolute path of the interpreter from step 1, because the
-   `python` on your `PATH` may not be the one that has mandante installed.
+   `python` on your `PATH` may not be the one that has mandante installed. Keep the `-I`:
+   Claude Code runs hooks in the project's working directory, and a plain `-m` would import
+   a `json.py` or `secrets.py` from that directory into the sensor, where it could print a
+   permission decision or block the tool call. `-I` keeps the working directory, `PYTHON*`
+   variables and the user site directory off the import path. The virtual environment's
+   `mandante` console script is an equivalent choice; its launcher does not add the working
+   directory either.
 
 4. Restart Claude Code and run `/hooks` to confirm the six registrations. After the first
    tool call, `~/.mandante/events.jsonl` exists and grows by one line per event.
@@ -60,7 +68,7 @@ Claude Code runs the `command` string as written. Use the full interpreter path 
 slashes, and quote it when it contains a space:
 
 ```json
-{ "type": "command", "command": "\"C:/Users/YOUR_USER/.venvs/mandante/Scripts/python.exe\" -m mandante hook", "timeout": 5 }
+{ "type": "command", "command": "\"C:/Users/YOUR_USER/.venvs/mandante/Scripts/python.exe\" -I -m mandante hook", "timeout": 5 }
 ```
 
 Avoid a bare `python`: on many Windows installs it resolves to the Microsoft Store alias,
@@ -90,8 +98,8 @@ that:
   path; for `WebFetch` the URL and domain; for `WebSearch` the query; for `Write` and `Edit` an
   excerpt of the new content (at most 4,096 characters, so config-tampering rules can see the
   keys being written); the sink classes; up to 20 indicators of each kind (URLs, domains,
-  IPs, paths, packages, high-entropy literals); and the provenance verdict with the source it
-  points to.
+  IPs, paths, packages, and high-entropy literals written only as `sha256:` fingerprints);
+  and the provenance verdict with the source it points to.
 - **Tool results:** the content's source class, SHA-256, size in bytes, injection-marker ids
   and whether the call failed.
 - **State file:** one line per source with its sequence number, class, tool, call id,
@@ -116,9 +124,13 @@ Excerpts of tool *inputs* are still attacker-influenced text and can hold secret
 do not know, such as a password typed into a command line. Treat `events.jsonl` with the care
 you give shell history. For that trade-off, add `--no-excerpts` to the hook command (or set
 `MANDANTE_NO_EXCERPTS=1`): the sensor then drops `process.command_line`,
-`mandante.file.content_excerpt` and `mandante.search.query` and keeps hashes, classes and
-indicators. MDT-004 (100404) reads the write excerpt, so it cannot fire in the SIEM in that
-mode; MDT-006 and the class rules still do.
+`mandante.file.content_excerpt` and `mandante.search.query`, and replaces every URL query
+value with `<redacted>` (in `url.full`, `mandante.indicators.urls` and the provenance
+fields). What survives: hashes, classes, paths, domains, IPs, URLs without query values,
+package names, and literal indicators, which are `sha256:` fingerprints in every mode (no rule
+reads their text). A short password (under 24 characters, so not a literal) inside a path or a
+domain-like word can still appear there. MDT-004 (100404) reads the write excerpt, so it
+cannot fire in the SIEM in that mode; MDT-006 and the class rules still do.
 
 ## How it fails open
 
@@ -128,8 +140,16 @@ quietly:
 - It always exits 0 and never writes to stdout. Exit code 2 would block a tool call or a
   prompt, and stdout can be fed back into Claude's context on some events.
 - It never raises. Any exception becomes one line in `sensor-errors.log`, capped at 1 MiB.
-- It reads at most 8 MiB of stdin and has a 2-second wall-clock budget. When the budget runs
-  out it emits the event without provenance and sets `mandante.provenance.verdict: skipped`.
+- It reads at most 8 MiB of stdin and has a 2-second wall-clock budget. When it cannot
+  attribute (the budget runs out, the salt is unreadable, or a step fails) it emits the event
+  without provenance, with `mandante.provenance.verdict: skipped` and
+  `mandante.provenance.skip_reason` set to `budget`, `salt` or `error`.
+- A session's state file is read whole up to 32 MiB (about 17,000 typical sources, or 2,400
+  padded to the 200-indicator cap). Past that only its last 32 MiB are searched and the tool
+  call carries `mandante.provenance.state_truncated: true`; prompts are kept in a separate
+  `<id>.prompts.jsonl`, so a value the human named stays human-directed.
+- Concurrent hooks (parallel tool calls, several sessions) append whole lines: `O_APPEND` on
+  POSIX, an append-only handle on Windows, where the C runtime's `O_APPEND` would lose lines.
 - The registration sets no `onFailure`, so Claude Code treats a crash, a missing interpreter
   or a timeout as a non-blocking error: the action proceeds and the transcript records a hook
   error notice. The `timeout` of 5 seconds caps the worst case.
@@ -146,16 +166,19 @@ provenance would miss the source.
 
 Every hook event starts one Python process: about two per tool call and one per prompt. The
 cost is interpreter start-up and imports plus one append to the events file; provenance is a
-set lookup against the session's state file. Measured p50 and p95 milliseconds per invocation
-are in [docs/measurements.md](../../docs/measurements.md).
+set lookup against the session's state file. `mandante measure throughput --spawn N` measures
+p50 and p95 milliseconds per invocation on your host; published figures are pending.
 
 ## Hook mode versus transcripts
 
 The sensor and `mandante scan` over transcripts produce the same events and, for every
-scenario in `tests/data`, the same verdicts, with one documented exception: hooks never
-receive `CLAUDE.md` or other `nested_memory` content, so instructions loaded that way are not
-sources in hook mode (scenario s10, [docs/scenarios.md](../../docs/scenarios.md)). Two more
-differences matter when reading events:
+scenario in `tests/data`, the same verdicts, except where content reaches the agent outside
+tool results: hooks receive no attachment records, so `CLAUDE.md` and other `nested_memory`
+content (scenario s10, [docs/scenarios.md](../../docs/scenarios.md)), `@file` attachments,
+other hooks' `additionalContext`, and skill bodies or custom slash-command expansions are not
+sources in hook mode, and are not checked for injection markers there. MDT-005, MDT-006,
+MDT-012 and MDT-102 tied to that content fire only in an offline scan; a `Read` of the same
+file is a source in both modes. Two more differences matter when reading events:
 
 - `PreToolUse` fires before Claude Code asks for permission. A `tool_call` event means the
   agent requested the call; a `tool_result` with the same `gen_ai.tool.call.id` means it ran.

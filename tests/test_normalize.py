@@ -145,7 +145,10 @@ def test_delegated_prompt_only_for_delegating_tools() -> None:
 
 
 def test_skipped_attribution_is_reported_as_such() -> None:
-    assert normalize.provenance_fields(None) == {model.F_MANDANTE_PROVENANCE_VERDICT: "skipped"}
+    assert normalize.provenance_fields(None, skip_reason="budget") == {
+        model.F_MANDANTE_PROVENANCE_VERDICT: "skipped",
+        model.F_MANDANTE_PROVENANCE_SKIP_REASON: "budget",
+    }
 
 
 def test_without_excerpts_drops_only_tool_input_text() -> None:
