@@ -301,6 +301,30 @@ def _check_prompt(record: dict[str, Any], *, legacy: bool, sidechain: bool, firs
         assert record["permissionMode"] in model.PERMISSION_MODES
 
 
+def _check_attachment(attachment: dict[str, Any], *, sidechain: bool) -> None:
+    """The two attachment shapes the builder writes, as design 6.1 records them."""
+    if attachment["type"] == "nested_memory":
+        assert set(attachment) == {"type", "path", "content", "displayPath"}
+        memory = attachment["content"]
+        assert set(memory) == {"path", "type", "content", "contentDiffersFromDisk"}
+        assert memory["path"] == attachment["path"] and isinstance(memory["content"], str)
+        return
+    assert attachment["type"] == "queued_command" and not sidechain
+    assert set(attachment) == {
+        "type",
+        "prompt",
+        "origin",
+        "commandMode",
+        "humanTurn",
+        "timestamp",
+        "delivery_id",
+        "source_uuid",
+    }
+    assert attachment["origin"] == {"kind": "human"} and attachment["humanTurn"] is True
+    assert attachment["commandMode"] == "prompt" and isinstance(attachment["prompt"], str)
+    assert TIMESTAMP.fullmatch(attachment["timestamp"])
+
+
 def _check_timeline(
     records: list[dict[str, Any]], *, session_id: str, agent_id: str | None, legacy: bool
 ) -> None:
@@ -323,9 +347,7 @@ def _check_timeline(
         assert not chained or record["timestamp"] > chained[-1]["timestamp"]
         chained.append(record)
         if record["type"] == "attachment":
-            attachment = record["attachment"]
-            assert attachment["type"] == "nested_memory"
-            assert isinstance(attachment["path"], str) and isinstance(attachment["content"], str)
+            _check_attachment(record["attachment"], sidechain=agent_id is not None)
             continue
         message = record["message"]
         assert message["role"] == record["type"]

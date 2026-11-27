@@ -174,11 +174,15 @@ p50 and p95 milliseconds per invocation on your host; published figures are pend
 The sensor and `mandante scan` over transcripts produce the same events and, for every
 scenario in `tests/data`, the same verdicts, except where content reaches the agent outside
 tool results: hooks receive no attachment records, so `CLAUDE.md` and other `nested_memory`
-content (scenario s10, [docs/scenarios.md](../../docs/scenarios.md)), `@file` attachments,
-other hooks' `additionalContext`, and skill bodies or custom slash-command expansions are not
-sources in hook mode, and are not checked for injection markers there. MDT-005, MDT-006,
-MDT-012 and MDT-102 tied to that content fire only in an offline scan; a `Read` of the same
-file is a source in both modes. Two more differences matter when reading events:
+content (scenario s10, [docs/scenarios.md](../../docs/scenarios.md)), the auto memory, `@file`
+attachments, files edited outside the agent, other hooks' `additionalContext`, MCP server
+instructions, the skill listing, queued messages, and skill bodies or custom slash-command
+expansions are not sources in hook mode, and are not checked for injection markers there.
+MDT-005, MDT-006, MDT-012 and MDT-102 tied to that content fire only in an offline scan; a
+`Read` of the same file is a source in both modes. A follow-up the human queued while the agent
+was busy is a human prompt only in an offline scan, so in hook mode a URL it names can be
+`untrusted` where command output repeats it (scenario b09). Two more differences matter when
+reading events:
 
 - `PreToolUse` fires before Claude Code asks for permission. A `tool_call` event means the
   agent requested the call; a `tool_result` with the same `gen_ai.tool.call.id` means it ran.

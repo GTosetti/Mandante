@@ -60,22 +60,28 @@ matter most (design 6.3):
 
 | Class | Where it comes from | Treated as |
 |---|---|---|
-| `human` | The human prompt (`UserPromptSubmit.prompt`; a non-meta prompt in a main transcript) | trusted |
+| `human` | The human prompt (`UserPromptSubmit.prompt`; a non-meta prompt in a main transcript; a message the human typed while the agent was busy, recorded as a `queued_command` with `origin.kind: human`) | trusted |
 | `delegated` | First prompt of a subagent, written by the parent agent | resolved through the parent |
-| `system` | Other meta records, task notifications, peer messages, and tools that only echo the agent's own plan or the user's choice among options the agent wrote (`TodoWrite`, `AskUserQuestion`, `ExitPlanMode`) | reported, never untrusted |
-| `instructions` | `CLAUDE.md` and other nested memory; `Skill` and `SlashCommand` results; a skill's body and a custom slash command's expansion (the isMeta record tied to the Skill call by `sourceToolUseID` or right after its result, or right after the human's `<command-name>/deploy`; built-in commands such as `/init` stay `system`) | untrusted |
-| `workspace_file` | `Read`/`Grep`/`Glob`/`Edit` results for paths inside the workspace; `@file` attachments | untrusted: a cloned repository is attacker-controlled |
-| `external_file` | The same tools on paths outside the workspace | untrusted |
+| `system` | Other meta records, prompts whose `origin.kind` mandante does not know, and tools that only echo the agent's own plan or the user's choice among options the agent wrote (`TodoWrite`, `AskUserQuestion`, `ExitPlanMode`) | reported, never untrusted |
+| `instructions` | `CLAUDE.md` and other nested memory; the auto memory (`MEMORY.md`) loaded at session start; the listing of installed skills and their descriptions; `Skill` and `SlashCommand` results; a skill's body and a custom slash command's expansion (the isMeta record tied to the Skill call by `sourceToolUseID`, or without a usable link right after its result, or right after the human's `<command-name>/deploy`; built-in commands such as `/init` stay `system`) | untrusted |
+| `workspace_file` | `Read`/`Grep`/`Glob`/`Edit` results for paths inside the workspace; `@file` attachments and the changed lines of files edited outside the agent, for paths inside it | untrusted: a cloned repository is attacker-controlled |
+| `external_file` | The same for paths outside the workspace | untrusted |
 | `web` | `WebFetch` and `WebSearch` results | untrusted |
-| `mcp` | Results of `mcp__*` tools and MCP resource tools | untrusted |
+| `mcp` | Results of `mcp__*` tools and MCP resource tools; the instructions MCP servers add to the context | untrusted |
 | `command_output` | `Bash`/`PowerShell` output, and any tool mandante does not know | untrusted |
-| `subagent_output` | `Task`/`Agent` results: another model's output, possibly tainted | untrusted |
+| `subagent_output` | `Task`/`Agent` results; task notifications (a background task's result), peer and coordinator messages, queued or delivered as a turn: another model's output, possibly tainted | untrusted |
 | `hook_context` | `additionalContext` injected by hooks | untrusted |
 
-`provenance.source_class(tool_name, tool_input, workspace=...)` implements the tool-result rows;
-the adapters assign the prompt and context rows directly. Defaulting unknown tools to
-`command_output` errs toward reporting: a new tool's output is outside content until someone
-decides otherwise.
+`provenance.source_class(tool_name, tool_input, workspace=...)` implements the tool-result rows
+and `provenance.file_class(path, workspace=...)` the file rows, which the transcript adapter
+also uses for file attachments; the adapters assign the prompt and context rows directly.
+Defaulting unknown tools to `command_output` errs toward reporting: a new tool's output is
+outside content until someone decides otherwise.
+
+Who wrote a prompt or a queued message is read from `origin.kind` and nothing else, and only
+`human` is trusted: a queued message the human typed has human precedence like any prompt, a
+task notification can never be `human`, and a kind mandante does not know is counted
+(`unknown_origins`) rather than guessed. Design section 6.1 has the attachment shapes.
 
 ## Indicators
 
@@ -259,12 +265,16 @@ hook-mode alert is rebuilt from the transcript named in the hook payload (`trans
   indicators kept per source. In hook mode, a session's state file past 32 MiB is read from its
   tail only (`mandante.provenance.state_truncated`); its prompts are kept separately, so human
   precedence holds, but untrusted sources older than the tail are not searched.
-- **Hook mode receives no attachment records.** `CLAUDE.md` and other nested memory, `@file`
-  attachments, other hooks' `additionalContext`, skill bodies and custom slash-command
-  expansions (UserPromptSubmit carries only `/deploy`; a Skill result carries only its
-  "Launching skill" stub) are sources, and checked for injection markers, only in transcript
-  mode. MDT-005, MDT-006, MDT-012 and MDT-102 tied to that content fire only in an offline
-  scan. A `Read` of the same file is a source in both modes.
+- **Hook mode receives no attachment records.** `CLAUDE.md` and other nested memory, the auto
+  memory, `@file` attachments, files edited outside the agent, other hooks'
+  `additionalContext`, MCP server instructions, the skill listing, queued messages, skill
+  bodies and custom slash-command expansions (UserPromptSubmit carries only `/deploy`; a Skill
+  result carries only its "Launching skill" stub) are sources, and checked for injection
+  markers, only in transcript mode. MDT-005, MDT-006, MDT-012 and MDT-102 tied to that content
+  fire only in an offline scan. A `Read` of the same file is a source in both modes. A
+  follow-up the human queued is a human source only in transcript mode as well: in hook mode
+  the value it names is `untrusted` when command output repeats it (scenario b09), unless
+  Claude Code runs UserPromptSubmit for queued messages, which is not verified.
 - **A host the human named directs what no page spells out.** A human who names only a host
   (or a URL on it) directs every URL on that host that no untrusted source spells exactly, such
   as one the model makes up; a payload URL a page spells out exactly is still untrusted.

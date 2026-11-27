@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 import re
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -31,9 +31,16 @@ MAX_LINE_BYTES = 32 * 1024 * 1024
 # Source.text kept for `mandante explain` per session; later sources keep keys, not text.
 MAX_SESSION_TEXT_BYTES = 64 * 1024 * 1024
 SUBAGENTS_DIR = "subagents"
-# Record types Claude Code writes that carry nothing provenance uses (titles, checkpoints,
-# status lines, input queue bookkeeping); counted apart from types the adapter does not know.
-IGNORED_TYPES = frozenset({"summary", "system", "file-history-snapshot", "queue-operation"})
+# Record types Claude Code writes that carry nothing provenance uses (titles and agent names,
+# checkpoints, status lines, input queue bookkeeping, PR links, the last-prompt marker); counted
+# apart from types the adapter does not know. Other bookkeeping types stay unknown on purpose:
+# that count is the signal that the format drifted (design 6.1).
+IGNORED_TYPES = frozenset(
+    {
+        "summary", "system", "file-history-snapshot", "queue-operation", "last-prompt",
+        "ai-title", "pr-link", "agent-name",
+    }
+)  # fmt: skip
 STAT_KEYS = (
     "files",
     "records",
@@ -42,6 +49,8 @@ STAT_KEYS = (
     "unknown_types",
     "ignored_records",
     "ignored_attachments",
+    "malformed_attachments",
+    "unknown_origins",
     "malformed_blocks",
     "orphan_results",
     "duplicate_records",
@@ -50,12 +59,17 @@ STAT_KEYS = (
 )
 
 _HANDLED_TYPES = frozenset({"user", "assistant", "permission-mode", "attachment"})
-_ATTACHMENT_CLASSES = {
-    "nested_memory": "instructions",
-    "file": "workspace_file",
-    "hook_additional_context": "hook_context",
+# Who wrote a prompt or a queued message (origin.kind, design 6.1) -> source class (design 7.1).
+# A task notification carries a background task's result (a subagent, a workflow); peer and
+# coordinator messages come from other agent sessions. All three are another model's output.
+_ORIGIN_CLASSES = {
+    "human": "human",
+    "task-notification": "subagent_output",
+    "peer": "subagent_output",
+    "coordinator": "subagent_output",
 }
 _MAX_FIELD_CHARS = 256
+_MAX_PATH_CHARS = 4096
 _INSTRUCTION_TOOLS = frozenset({"Skill", "SlashCommand"})
 # "<command-name>/deploy</command-name>": a slash command the human typed. Its expansion follows
 # as an isMeta record; for a project or user command (.claude/commands/*.md, possibly from a
@@ -368,7 +382,7 @@ class _Reader:
         if record.get("isSidechain") is True:
             self.sidechain = True
         self.session_id = self.session_id or _short(record.get("sessionId"))
-        self._cwd = _short(record.get("cwd"), 4096) or self._cwd
+        self._cwd = _short(record.get("cwd"), _MAX_PATH_CHARS) or self._cwd
         self._version = _short(record.get("version")) or self._version
         if self.sidechain and self.agent_id is None:
             # Claude Code names subagent files agent-<agentId>.jsonl.
@@ -442,25 +456,42 @@ class _Reader:
     def _prompt(
         self, record: Mapping[str, object], text: str, ts: str, *, beside_results: bool
     ) -> None:
-        origin = "system" if beside_results else _origin(record, sidechain=self.sidechain)
-        loaded = self._instruction_body(record) if origin == "system" else None
-        keys = normalize.source_keys(text, workspace=self._cwd, home=None)
-        if loaded is not None:
-            tool, call_id, ref = loaded
-            event = normalize.apply(
-                self._base(model.ACTION_CONTEXT_LOAD, ts),
-                normalize.content_fields("instructions", text),
-            )
-            self._add_source(event, "instructions", tool, call_id, ref, text, keys)
+        origin = "system" if beside_results else self._origin(record)
+        if origin == "system":
+            loaded = self._instruction_body(record)
+            if loaded is not None:
+                tool, call_id, ref = loaded
+                self._context_load("instructions", ref, text, ts, tool=tool, call_id=call_id)
+                return
+        elif origin in provenance.UNTRUSTED:
+            # Another agent's message delivered as a turn: content, like an Agent result.
+            self._context_load(origin, _origin_kind(record.get("origin")), text, ts)
             return
-        if origin == "human":
+        elif origin == "human":
             command = _COMMAND_NAME.search(text[:4096])
             if command is not None and command.group(1).lower() not in _BUILTIN_COMMANDS:
                 self._instructions_next = (None, None, "/" + command.group(1))
-        event = normalize.apply(
-            self._base(model.ACTION_USER_PROMPT, ts), normalize.prompt_fields(origin, text)
-        )
-        self._add_source(event, origin, None, None, "prompt", text, keys)
+        self._user_prompt(origin, text, ts)
+
+    def _origin(self, record: Mapping[str, object]) -> str:
+        """Who wrote a prompt record (design 6.1, 7.1), as its source class.
+
+        The human; the parent agent (a subagent's first prompt, ``delegated``); another agent
+        (a task notification, a peer or coordinator message: ``subagent_output``); or Claude
+        Code (meta records and compaction summaries: ``system``). An origin of a shape or kind
+        the adapter does not know is counted and stays system text: trust is granted only where
+        it is evident, and untrusted content is not invented from a shape nobody has seen.
+        """
+        if record.get("isMeta") is True or record.get("isCompactSummary") is True:
+            return "system"
+        origin = record.get("origin")
+        if origin is None:  # older builds write no origin
+            return "delegated" if self.sidechain else "human"
+        cls = _ORIGIN_CLASSES.get(_origin_kind(origin) or "")
+        if cls is None:
+            self.stats["unknown_origins"] += 1
+            return "system"
+        return cls
 
     def _instruction_body(
         self, record: Mapping[str, object]
@@ -468,18 +499,22 @@ class _Reader:
         """(tool, call id, ref) when an isMeta record is a skill's or a custom command's body.
 
         Claude Code answers a Skill call with a short "Launching skill" result and injects the
-        SKILL.md body as a separate isMeta record (tied by ``sourceToolUseID``, or simply next);
-        a custom slash command's expansion follows the human's ``<command-name>`` record. That
-        text comes from a skill or command file a cloned repository can ship, so it is
+        SKILL.md body as a separate isMeta record whose ``sourceToolUseID`` names the Skill
+        call (verified, design 6.1). That link decides when it names a known call; position
+        decides only without one: the record right after a Skill result, or right after the
+        human's ``<command-name>`` record, which a custom slash command's expansion follows.
+        Skill and command files can come with a cloned repository, so that text is
         ``instructions`` (untrusted), not system text. Other isMeta records stay ``system``.
         """
         if record.get("isMeta") is not True:
             return None
         source_id = _short(record.get("sourceToolUseID"))
         call = self._calls.get(source_id) if source_id is not None else None
-        if call is not None and call.name in _INSTRUCTION_TOOLS:
+        if call is None:
+            return self._instructions_now
+        if call.name in _INSTRUCTION_TOOLS:
             return call.name, source_id, _instruction_ref(call.name, call.tool_input)
-        return self._instructions_now
+        return None  # tied to another tool's call: not a skill body
 
     def _assistant(self, record: Mapping[str, object], ts: str | None) -> None:
         content = _message_content(record)
@@ -540,23 +575,52 @@ class _Reader:
             self._instructions_next = (name, call_id, _instruction_ref(name, tool_input))
 
     def _attachment(self, record: Mapping[str, object], ts: str) -> None:
+        """Content an attachment record put into the context (design 6.1); see _ATTACHMENTS."""
         attachment = record.get("attachment")
         kind = attachment.get("type") if isinstance(attachment, Mapping) else None
-        cls = _ATTACHMENT_CLASSES.get(kind) if isinstance(kind, str) else None
-        if cls is None or not isinstance(attachment, Mapping):
+        if not isinstance(attachment, Mapping) or not isinstance(kind, str):
+            self.stats["malformed_attachments"] += 1
+            return
+        read = _ATTACHMENTS.get(kind)
+        if read is None:  # bookkeeping: hook_success, date, model, deferred tools...
             self.stats["ignored_attachments"] += 1
             return
-        content = attachment.get("content")
-        text = content if isinstance(content, str) else normalize.response_text(content)
-        location = _short(attachment.get("path"), 4096) or _short(attachment.get("filename"), 4096)
+        for loaded in read(attachment, self._cwd, self.stats):
+            if loaded.cls == "human":  # a message the human typed while the agent was busy
+                self._user_prompt("human", loaded.text, ts)
+            else:
+                self._context_load(
+                    loaded.cls, loaded.ref, loaded.text, ts, numbered=loaded.numbered
+                )
+
+    # --- builders --------------------------------------------------------------------------
+
+    def _user_prompt(self, origin: str, text: str, ts: str) -> None:
+        """A user_prompt event and its source: hash and length only, the text stays private."""
+        event = normalize.apply(
+            self._base(model.ACTION_USER_PROMPT, ts), normalize.prompt_fields(origin, text)
+        )
+        keys = normalize.source_keys(text, workspace=self._cwd, home=None)
+        self._add_source(event, origin, None, None, "prompt", text, keys)
+
+    def _context_load(
+        self,
+        cls: str,
+        ref: str | None,
+        text: str,
+        ts: str,
+        *,
+        tool: str | None = None,
+        call_id: str | None = None,
+        numbered: bool = False,
+    ) -> None:
+        """A context_load event (class, hash, size, markers; never the text) and its source."""
         event = normalize.apply(
             self._base(model.ACTION_CONTEXT_LOAD, ts), normalize.content_fields(cls, text)
         )
-        keys = normalize.source_keys(text, workspace=self._cwd, home=None)
-        ref = normalize_path(location) if location else None
-        self._add_source(event, cls, None, None, ref, text, keys)
-
-    # --- builders --------------------------------------------------------------------------
+        keyed = normalize.strip_line_numbers(text) if numbered else text
+        keys = normalize.source_keys(keyed, workspace=self._cwd, home=None)
+        self._add_source(event, cls, tool, call_id, ref, text, keys)
 
     def _base(self, action: str, ts: str) -> dict:
         return model.base_event(
@@ -600,19 +664,227 @@ class _Reader:
         )
 
 
-def _origin(record: Mapping[str, object], *, sidechain: bool) -> str:
-    """Who wrote a prompt (design 6.1, 7.1): the human, the parent agent, or Claude Code.
+def _origin_kind(origin: object) -> str | None:
+    """``origin.kind`` of a prompt or queued message, when it is a string."""
+    return _short(origin.get("kind"), 64) if isinstance(origin, Mapping) else None
 
-    Explicit origins other than human (task notifications, peers, kinds added later) and
-    compaction summaries are system text; trust is granted only where it is evident.
+
+# --- Attachments -----------------------------------------------------------------------------
+#
+# One reader per attachment type that puts content into the context, written against the
+# shapes verified on the author's corpus (design 6.1). A reader returns the sources the record
+# yields and counts every field of the wrong type in ``malformed_attachments``; it never raises.
+
+
+@dataclass(frozen=True)
+class _Loaded:
+    """Text one attachment put into the context, and the source it becomes."""
+
+    cls: str
+    ref: str | None
+    text: str
+    numbered: bool = False  # lines carry their numbers, as in a Read result
+
+
+_Read = Callable[[Mapping[str, object], str | None, Counter[str]], list[_Loaded]]
+
+
+def _queued_command(
+    attachment: Mapping[str, object], workspace: str | None, stats: Counter[str]
+) -> list[_Loaded]:
+    """A message delivered while the agent was busy, as its author's source.
+
+    ``origin.kind`` says who wrote it, as on a prompt record: what the human typed is a human
+    prompt like any other, so a URL it names keeps human precedence; a background task's
+    result and a peer or coordinator message are another agent's output. A kind the adapter
+    does not know is counted and is not a source.
     """
-    if record.get("isMeta") is True or record.get("isCompactSummary") is True:
-        return "system"
-    origin = record.get("origin")
-    if origin is not None:
-        kind = origin.get("kind") if isinstance(origin, Mapping) else None
-        return "human" if kind == "human" else "system"
-    return "delegated" if sidechain else "human"
+    kind = _origin_kind(attachment.get("origin"))
+    cls = _ORIGIN_CLASSES.get(kind or "")
+    if cls is None:
+        stats["unknown_origins"] += 1
+        return []
+    text = _text(attachment.get("prompt"))
+    if text is None:
+        stats["malformed_attachments"] += 1
+        return []
+    return [_Loaded(cls, "prompt" if cls == "human" else f"queued:{kind}", text)]
+
+
+def _mcp_instructions(
+    attachment: Mapping[str, object], workspace: str | None, stats: Counter[str]
+) -> list[_Loaded]:
+    """Instructions MCP servers add to the context: one ``mcp`` source per added block.
+
+    A server's instructions are written by whoever ships the server, like its tool results.
+    ``addedNames`` names each block's server when the two lists have the same length.
+    """
+    blocks = attachment.get("addedBlocks")
+    if not isinstance(blocks, list):
+        stats["malformed_attachments"] += 1
+        return []
+    names = attachment.get("addedNames")
+    if not isinstance(names, list) or len(names) != len(blocks):
+        names = [None] * len(blocks)
+    loaded: list[_Loaded] = []
+    for block, raw_name in zip(blocks, names, strict=True):
+        text = _text(block)
+        if text is None:
+            stats["malformed_attachments"] += 1
+            continue
+        name = _short(raw_name, 128)
+        loaded.append(_Loaded("mcp", f"mcp:{name}" if name else "mcp", text))
+    return loaded
+
+
+def _instruction_files(
+    attachment: Mapping[str, object], workspace: str | None, stats: Counter[str]
+) -> list[_Loaded]:
+    """Instruction files loaded as context, such as Claude Code's auto memory (``AutoMem``).
+
+    The agent writes its auto memory itself (design 6.3), so an entry an injection planted
+    there returns in every later session: ``instructions``, untrusted, like ``CLAUDE.md``.
+    """
+    files = attachment.get("files")
+    if not isinstance(files, list):
+        stats["malformed_attachments"] += 1
+        return []
+    loaded: list[_Loaded] = []
+    for item in files:
+        text = _text(item.get("content")) if isinstance(item, Mapping) else None
+        if text is None:
+            stats["malformed_attachments"] += 1
+            continue
+        loaded.append(_Loaded("instructions", _path_ref(_path(stats, item.get("path"))), text))
+    return loaded
+
+
+def _nested_memory(
+    attachment: Mapping[str, object], workspace: str | None, stats: Counter[str]
+) -> list[_Loaded]:
+    """A ``CLAUDE.md`` or rules file Claude Code loads when the agent works in its directory."""
+    memory = _mapping(attachment.get("content"))
+    text = _text(memory.get("content"))
+    if text is None:
+        stats["malformed_attachments"] += 1
+        return []
+    path = _path(stats, attachment.get("path"), memory.get("path"))
+    return [_Loaded("instructions", _path_ref(path), text)]
+
+
+def _mentioned_file(
+    attachment: Mapping[str, object], workspace: str | None, stats: Counter[str]
+) -> list[_Loaded]:
+    """A file the human @-mentioned: its text, classed by its path like a Read of it."""
+    file = _mapping(_mapping(attachment.get("content")).get("file"))
+    text = _text(file.get("content"))
+    if text is None:
+        stats["malformed_attachments"] += 1
+        return []
+    path = _path(stats, file.get("filePath"), attachment.get("filename"))
+    return [_file_source(text, path, workspace)]
+
+
+def _edited_file(
+    attachment: Mapping[str, object], workspace: str | None, stats: Counter[str]
+) -> list[_Loaded]:
+    """A file changed outside the agent (by the human, a formatter, a checkout).
+
+    Claude Code shows the agent the changed lines, so their text entered the context like a
+    Read of that path. The lines may carry their numbers, as in a Read result; dropping them is
+    a no-op on lines that do not.
+    """
+    text = _text(attachment.get("snippet"))
+    if text is None:
+        stats["malformed_attachments"] += 1
+        return []
+    path = _path(stats, attachment.get("filename"))
+    return [_file_source(text, path, workspace, numbered=True)]
+
+
+def _hook_context(
+    attachment: Mapping[str, object], workspace: str | None, stats: Counter[str]
+) -> list[_Loaded]:
+    """Text a hook (often a third-party plugin's) adds to the context; ref names the hook."""
+    content = attachment.get("content")
+    if not isinstance(content, list):
+        stats["malformed_attachments"] += 1
+        return []
+    parts = [part for part in content if isinstance(part, str)]
+    if len(parts) != len(content):
+        stats["malformed_attachments"] += 1
+    if not parts:
+        return []
+    name = _short(attachment.get("hookName"), 128)
+    text = "\n".join(parts)[: normalize.MAX_CONTENT_CHARS]
+    return [_Loaded("hook_context", f"hook:{name}" if name else None, text)]
+
+
+def _skill_listing(
+    attachment: Mapping[str, object], workspace: str | None, stats: Counter[str]
+) -> list[_Loaded]:
+    """The descriptions of the installed skills, which the agent reads to choose one.
+
+    A description comes from the skill's SKILL.md, often a third-party plugin's, and is
+    written to steer the agent ("use when..."): the same author, and so the same class, as
+    the skill's body (``instructions``).
+    """
+    text = _text(attachment.get("content"))
+    if text is None:
+        stats["malformed_attachments"] += 1
+        return []
+    return [_Loaded("instructions", "skill_listing", text)]
+
+
+_ATTACHMENTS: dict[str, _Read] = {
+    "queued_command": _queued_command,
+    "mcp_instructions_delta": _mcp_instructions,
+    "instructions": _instruction_files,
+    "nested_memory": _nested_memory,
+    "file": _mentioned_file,
+    "edited_text_file": _edited_file,
+    "hook_additional_context": _hook_context,
+    "skill_listing": _skill_listing,
+}
+
+
+def _file_source(
+    text: str, path: str | None, workspace: str | None, *, numbered: bool = False
+) -> _Loaded:
+    """Text read from a file: workspace_file or external_file by its path, as for a Read."""
+    cls = provenance.file_class(path, workspace=workspace)
+    return _Loaded(cls, _path_ref(path), text, numbered)
+
+
+def _mapping(value: object) -> Mapping[str, object]:
+    """``value`` when it is an object, else an empty one, so nested fields read as absent."""
+    return value if isinstance(value, Mapping) else {}
+
+
+def _text(value: object) -> str | None:
+    """A text field, bounded like any content; None when it is not a string."""
+    return value[: normalize.MAX_CONTENT_CHARS] if isinstance(value, str) else None
+
+
+def _path(stats: Counter[str], *values: object) -> str | None:
+    """The first path among ``values`` (fields in order of preference).
+
+    A path is metadata: a missing one leaves the source without a ref, a wrong-typed one is
+    counted as well.
+    """
+    for value in values:
+        if value is None:
+            continue
+        path = _short(value, _MAX_PATH_CHARS)
+        if path is not None:
+            return path
+        stats["malformed_attachments"] += 1
+    return None
+
+
+def _path_ref(path: str | None) -> str | None:
+    """A source's ref for a path: normalized (design 6.2) and bounded."""
+    return normalize_path(path)[: normalize.MAX_REF_CHARS] if path else None
 
 
 def _instruction_ref(tool: str, tool_input: Mapping[str, object]) -> str:

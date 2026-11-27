@@ -93,7 +93,7 @@ conventions define none, so it stays in mandante's namespace rather than under `
 
 | Field | Type | Value | Name from |
 |---|---|---|---|
-| `mandante.prompt.origin` | keyword | `human` (typed by a person), `delegated` (first prompt of a subagent, written by the parent agent), `system` (meta messages, task notifications) | custom |
+| `mandante.prompt.origin` | keyword | `human` (typed by a person, also a message queued while the agent was busy), `delegated` (first prompt of a subagent, written by the parent agent), `system` (meta messages and other text Claude Code writes) | custom |
 | `mandante.prompt.sha256` | keyword | SHA-256 of the prompt text, lowercase hex | custom |
 | `mandante.prompt.length` | long | length of the prompt text | custom |
 
@@ -145,9 +145,13 @@ builtin. Joining it to real process telemetry is on the [roadmap](roadmap.md).
 ### `context_load`
 
 Content that entered the context outside a tool result: `CLAUDE.md` and other `nested_memory`
-attachments (class `instructions`), `@file` attachments (`workspace_file`) and additional
-context returned by hooks (`hook_context`). It carries the same `mandante.content.*` fields as
-`tool_result`.
+attachments, the auto memory and the listing of installed skills (class `instructions`), `@file`
+attachments and the changed lines of files edited outside the agent (`workspace_file` or
+`external_file` by path), additional context returned by hooks (`hook_context`), instructions
+MCP servers add (`mcp`), skill bodies (`instructions`), and task notifications, peer and
+coordinator messages (`subagent_output`). It carries the same `mandante.content.*` fields as
+`tool_result` (`mandante.content.is_error` only on `tool_result`). A message the human queued
+while the agent was busy is a `user_prompt`, not a `context_load`.
 
 ### Provenance fields
 
@@ -198,16 +202,16 @@ Values of `mandante.content.class`, `mandante.provenance.classes` and the `class
 
 | Class | Where it comes from | Trusted |
 |---|---|---|
-| `human` | a prompt the person typed (`UserPromptSubmit` in hook mode) | yes |
+| `human` | a prompt the person typed, also one queued while the agent was busy (`UserPromptSubmit` in hook mode) | yes |
 | `delegated` | the first prompt of a subagent, written by the parent agent | resolved through the parent session |
-| `system` | meta messages (built-in command expansions such as `/init`), task notifications, peer messages | reported, never `untrusted` |
-| `instructions` | `CLAUDE.md` and other `nested_memory`; Skill and SlashCommand results; skill bodies and custom slash-command expansions delivered as meta messages | no |
-| `workspace_file` | Read, Grep and Glob results inside the workspace; `@file` attachments | no |
-| `external_file` | Read results outside the workspace | no |
+| `system` | meta messages (built-in command expansions such as `/init`), prompts of an origin mandante does not know | reported, never `untrusted` |
+| `instructions` | `CLAUDE.md` and other `nested_memory`; the auto memory; the skill listing; Skill and SlashCommand results; skill bodies and custom slash-command expansions delivered as meta messages | no |
+| `workspace_file` | Read, Grep and Glob results inside the workspace; `@file` attachments and files edited outside the agent, inside it | no |
+| `external_file` | the same outside the workspace | no |
 | `web` | WebFetch and WebSearch results | no |
-| `mcp` | results of `mcp__*` tools | no |
+| `mcp` | results of `mcp__*` tools; instructions MCP servers add | no |
 | `command_output` | Bash and PowerShell output | no |
-| `subagent_output` | Agent and Task results | no |
+| `subagent_output` | Agent and Task results; task notifications, peer and coordinator messages | no |
 | `hook_context` | additional context returned by hooks | no |
 
 ### Provenance verdicts

@@ -57,8 +57,8 @@ rules use these fields:
 
 The untrusted content classes are `instructions`, `workspace_file`, `external_file`, `web`,
 `mcp`, `command_output`, `subagent_output` and `hook_context`. `human` and `delegated` are
-prompts, not content; `system` (meta messages, task notifications) is reported but not treated
-as attacker-controlled.
+prompts, not content; `system` (meta messages and other text Claude Code writes) is reported but
+not treated as attacker-controlled.
 
 ## Conventions for rule authors
 

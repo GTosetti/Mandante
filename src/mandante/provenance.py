@@ -117,8 +117,17 @@ def source_class(tool_name: str, tool_input: dict, *, workspace: str | None) -> 
             ),
             None,
         )
-        return "workspace_file" if _in_workspace(raw, workspace) else "external_file"
+        return file_class(raw, workspace=workspace)
     return "command_output"
+
+
+def file_class(path: str | None, *, workspace: str | None) -> str:
+    """``workspace_file`` or ``external_file`` for text read from ``path`` (design 7.1).
+
+    Shared by file tool results and by the transcript's file attachments (an @-mentioned file,
+    a file edited outside the agent), so the same file gets the same class either way.
+    """
+    return "workspace_file" if _in_workspace(path, workspace) else "external_file"
 
 
 def _in_workspace(raw: str | None, workspace: str | None) -> bool:

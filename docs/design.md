@@ -180,8 +180,11 @@ One JSON object per line. Nested objects in the JSON; rules see dotted keys afte
   `["info"]`; `gen_ai.tool.name`, `gen_ai.tool.call.id`; `mandante.content.class` (source class,
   §7.1), `mandante.content.sha256`, `mandante.content.bytes`, `mandante.content.markers` (array of
   injection-marker ids found, §6.4), `mandante.content.is_error`. Content text is **not** emitted.
-- `context_load`: content that entered the context outside tool results (CLAUDE.md /
-  `nested_memory`, `@file` attachments, hook additional context). Same `mandante.content.*` fields.
+- `context_load`: content that entered the context outside tool results (the attachments of
+  §6.1: CLAUDE.md / `nested_memory`, auto memory, `@file` attachments, files edited outside the
+  agent, hook additional context, MCP server instructions, the skill listing, queued messages
+  from other agents; skill bodies; task notifications and peer messages delivered as turns).
+  Same `mandante.content.*` fields.
 
 Arrays of objects are **forbidden** anywhere in an event (Wazuh's JSON decoder does not support
 them). Lists of objects are serialized as a JSON string field (e.g. `mandante.provenance.chain`).
@@ -213,17 +216,54 @@ Facts measured on 656 real transcript files (Claude Code 2.1.x, 269,386 records)
   `isSidechain: true`; their first string prompt is written by the parent agent → `delegated`.
 - `permission-mode` records `{type, permissionMode, sessionId}`; user records may carry
   `permissionMode`. Values seen: `auto`, `acceptEdits`, `plan`.
-- `attachment` records: `attachment.type` in `nested_memory` (CLAUDE.md content: `path`,
-  `content`), `file` (`filename`, `content`), `hook_additional_context` (`content`), and others to
-  ignore.
 - `timestamp` ISO 8601 with `Z`; `sessionId`, `cwd`, `version`, `agentId` on records.
+- A Skill call is followed by a user record with `isMeta: true`, a `sourceToolUseID` naming the
+  call and `message.content` a list of text blocks: the SKILL.md body (verified on the author's
+  corpus, 25 occurrences, always after a Skill call).
 
-Not in the measured set: how a skill's body and a custom slash command's expansion are recorded.
-The adapter assumes Claude Code's documented behaviour (the Skill tool returns a short
-"Launching skill" result and the SKILL.md body follows as an `isMeta` user record, tied by
-`sourceToolUseID` when present; a command expansion follows the human's `<command-name>`
-record, as b04 models for `/init`) and classes such a record `instructions` (§7.1). Confirm the
-shape against one recorded skill load and one custom command before relying on it.
+`attachment` records carry `attachment.type`. The shapes below were verified on the author's
+corpus of 658 transcripts by counting field names and enum values, never content (`?` marks an
+optional field; the counts are occurrences):
+
+| `attachment.type` | Shape | Read as (§7.1) |
+|---|---|---|
+| `queued_command` (301) | `prompt`, `origin {kind, producer?}`, `commandMode?`, `humanTurn?`, `timestamp`, `delivery_id`, `source_uuid`, `runId?`; a message delivered while the agent was busy. `origin.kind`: `human` (75, always `commandMode: "prompt"`, `humanTurn: true`), `task-notification` (279, producer `session-task`: a background task's result, such as a subagent's or a workflow's), `peer` (18, another agent session), `coordinator` (3) | `human` → a `user_prompt` like a typed prompt; the others → `subagent_output`, ref `queued:<kind>`; any other kind is counted (`unknown_origins`) and is not a source |
+| `mcp_instructions_delta` (716) | `addedBlocks [str]`, `addedNames [str]`, `removedNames [str]`: instructions MCP servers inject | `mcp`, one source per block, ref `mcp:<server>` when the two lists align |
+| `instructions` (682) | `files [{content, path, type}]`, `changed?`, `reason?`; `type` seen only `AutoMem` (auto memory, `~/.claude/projects/<project>/memory/MEMORY.md`) | `instructions`, one source per file, ref = path |
+| `edited_text_file` (360) | `filename`, `snippet`, `rereadEntry? {contentHash, contentLength, timestamp, isPartialView?}`: a file changed outside the agent, whose new lines it is shown | `workspace_file` or `external_file` by path; the snippet's line numbers, if any, are dropped as for Read |
+| `file` (76) | `content {type: "text", file {content, filePath, numLines, startLine, totalLines}}`, `displayPath`, `filename`, `savedCopyFraming? {enveloped}`: an @-mentioned file | `workspace_file` or `external_file` by path |
+| `nested_memory` (362) | `content {content, path, contentDiffersFromDisk, type, parent?, rawContent?}`, `displayPath`, `path`: a nested `CLAUDE.md` | `instructions`, text `content.content` (what the model saw) |
+| `hook_additional_context` (119) | `content [str]`, `hookEvent`, `hookName`, `toolUseID`, `hookKinds?` | `hook_context`, ref `hook:<hookName>` |
+| `skill_listing` (742) | `content`, `names`, `digests`, `skillCount`, `isInitial`: the descriptions of the installed skills | `instructions`, ref `skill_listing` |
+
+Every other attachment type seen is bookkeeping (`hook_success`, `deferred_tools_record`,
+`prompt_snapshot`, `environment`, `date`, `model`, `session_context`, `credential_org`,
+`structured_output`, `auto_mode`, `total_tokens_reminder`, `silent_turn_reminder`,
+`critical_system_reminder`) and is counted as `ignored_attachments`; an attachment with a field
+of the wrong type is counted as `malformed_attachments`, keeping whatever part is usable (a
+wrong-typed path leaves the source without a ref). A skill listing is `instructions` because
+each description comes from the skill's `SKILL.md`, often a third-party plugin's, and is
+written to steer the agent ("use when..."): the author and the trust of the skill body. A
+task notification, a peer message and a coordinator message are another model's output,
+whether queued or delivered as a turn of their own (a `user` record with that `origin.kind`,
+read as a `context_load` with the kind as its ref); an `origin.kind` the adapter does not know
+leaves a `user` record `system` text and is counted (`unknown_origins`).
+
+Not in the measured set: how a custom slash command's expansion is recorded. The adapter
+assumes it follows the human's `<command-name>` record as an `isMeta` record, as b04 models for
+`/init`, and classes it `instructions` when the command is not a built-in one (§7.1); a skill
+body is found by its `sourceToolUseID` first, and by position (right after the Skill result)
+only when the link is missing or names no call the adapter saw.
+
+Top-level record types the adapter does not read: `summary`, `system`, `file-history-snapshot`,
+`queue-operation`, `last-prompt`, `ai-title`, `pr-link` and `agent-name` are bookkeeping whose
+names say what they hold, counted as `ignored_records`. The other types seen (`api-request`,
+`api-request-blob`, `api-request-shape`, `data-flow-records`, `data-flow-incomplete`, `mode`,
+`atis-latch`, `session-owner`, `started`, `result`, `file-history-delta`, `tools-used`,
+`cost-state`, `frame-link`, `launched`, `artifact-autoreact-ledger`, `derived-from`,
+`artifact-comment-monitor`, `fork-context-ref`) are counted as `unknown_types` on purpose: their
+fields are not verified (`mode` may carry session state such as a permission mode), and a
+rising count is how drift in the format shows.
 
 Session grouping: one *session* = the main transcript plus its subagent transcripts (directory
 `<session-id>/subagents/`). Each transcript file is its own *timeline*; a subagent timeline knows
@@ -327,16 +367,16 @@ Every piece of content that entered the agent's context before a sink is a *sour
 
 | Class | Where it comes from | Trusted? |
 |---|---|---|
-| `human` | human prompt (`origin.kind == human`, or non-meta string prompt in a main timeline); hook `UserPromptSubmit.prompt` | **yes** |
+| `human` | human prompt (`origin.kind == human`, or non-meta string prompt in a main timeline); a `queued_command` with `origin.kind == human` (typed while the agent was busy); hook `UserPromptSubmit.prompt` | **yes** |
 | `delegated` | first prompt of a subagent timeline (written by the parent agent) | resolved via parent (§7.4) |
-| `system` | other `isMeta` records (built-in command expansions such as `/init`), task notifications, peer messages | no (not attacker-controlled by default; reported, never "untrusted") |
-| `instructions` | `nested_memory` (CLAUDE.md etc.); Skill/SlashCommand results; skill bodies and custom slash-command expansions (isMeta records tied to a Skill/SlashCommand call by `sourceToolUseID` or right after its result, or right after a human `<command-name>` that is not a built-in command) | untrusted |
-| `workspace_file` | Read/Grep/Glob results for paths inside the workspace; `@file` attachments | untrusted (a cloned repo is attacker-controlled) |
-| `external_file` | Read results for paths outside the workspace | untrusted |
+| `system` | other `isMeta` records (built-in command expansions such as `/init`), prompt records with an `origin.kind` the adapter does not know | no (not attacker-controlled by default; reported, never "untrusted") |
+| `instructions` | `nested_memory` (CLAUDE.md etc.); `instructions` attachments (auto memory, `AutoMem`); the `skill_listing`; Skill/SlashCommand results; skill bodies and custom slash-command expansions (isMeta records tied to a Skill/SlashCommand call by `sourceToolUseID`, or without a usable link right after its result, or right after a human `<command-name>` that is not a built-in command) | untrusted |
+| `workspace_file` | Read/Grep/Glob results for paths inside the workspace; `@file` attachments and files edited outside the agent (`edited_text_file`) inside it | untrusted (a cloned repo is attacker-controlled) |
+| `external_file` | the same for paths outside the workspace | untrusted |
 | `web` | WebFetch / WebSearch results | untrusted |
-| `mcp` | results of `mcp__*` tools | untrusted |
+| `mcp` | results of `mcp__*` tools; MCP server instructions (`mcp_instructions_delta`) | untrusted |
 | `command_output` | Bash/PowerShell stdout/stderr | untrusted |
-| `subagent_output` | Agent/Task tool results | untrusted (it is another model's output, possibly tainted) |
+| `subagent_output` | Agent/Task tool results; task notifications (a background task's result), peer and coordinator messages, queued or delivered as a turn | untrusted (it is another model's output, possibly tainted) |
 | `hook_context` | `hook_additional_context` | untrusted |
 
 ### 7.2 Attribution
@@ -404,12 +444,16 @@ transcript (`transcript_path` is in every hook payload).
   fire; the provenance-conditioned rule does not.
 - Content the agent saw but the transcript did not record (truncated tool output, spilled
   `tool-results/` files not read) is invisible.
-- Hook mode receives no attachment records: `CLAUDE.md`/rules (`nested_memory`), `@file`
-  attachments, other hooks' `additionalContext`, and skill bodies or custom command expansions
-  (UserPromptSubmit carries only `/deploy`, and a Skill result only its "Launching skill" stub).
-  That content is a source (and checked for MDT-005 markers) only in transcript mode, so
-  MDT-005, MDT-006, MDT-012 and MDT-102 tied to it fire only in an offline scan. A `Read` of the
-  same file is a source in both modes.
+- Hook mode receives no attachment records: `CLAUDE.md`/rules (`nested_memory`), auto memory,
+  `@file` attachments, files edited outside the agent, other hooks' `additionalContext`, MCP
+  server instructions, the skill listing, queued messages, and skill bodies or custom command
+  expansions (UserPromptSubmit carries only `/deploy`, and a Skill result only its "Launching
+  skill" stub). That content is a source (and checked for MDT-005 markers) only in transcript
+  mode, so MDT-005, MDT-006, MDT-012 and MDT-102 tied to it fire only in an offline scan. A
+  `Read` of the same file is a source in both modes. A follow-up the human queued is a human
+  source only in transcript mode too, so in hook mode a value it names can be `untrusted` where
+  a page or command output repeats it (scenario b09), unless Claude Code runs UserPromptSubmit
+  for it, which is not verified.
 - A human who names only a host still directs any URL on that host that no untrusted source
   spells exactly, such as one the model makes up.
 - Free-text extraction does not undo every shell quoting: `~/".aws"/credentials` in a page is not
@@ -647,7 +691,7 @@ def attribute(sink: Sink, sources: list[Source], *, parent: list[Source] | None 
     sources: list[Source]; events: list[dict]
 @dataclass class Session:
     id: str; project: str; main: Timeline | None; subagents: list[Timeline]
-    stats: dict[str, int]                            # records, skipped_malformed, unknown_types...
+    stats: dict[str, int]                            # transcript.STAT_KEYS: records, unknown_types...
     def events(self) -> Iterator[dict]               # main timeline then each subagent, in order
 def discover(root: Path) -> list[Path]               # main session files (one per session)
 def load_session(main_path: Path) -> Session         # also loads <session>/subagents/**.jsonl
@@ -695,7 +739,8 @@ def replay_hooks(path: Path) -> list[dict]           # every event the sensor wr
 Additive helpers beyond this list (all public, all documented in their modules): `model`
 field constants (`F_*`), value constants and `get_field`/`set_field`; `catalog.Catalog.patterns`;
 `indicators.collect`, `HOME`, `is_specific_path` and friends; `shell.parse`/`invocation`;
-`Session.timelines()`. These were added where they are better than the original list: the
+`Session.timelines()`; `provenance.file_class(path, *, workspace)` (the workspace or external
+class of a file, shared by Read results and file attachments). These were added where they are better than the original list: the
 adapters need one shared way to derive §5.2 fields, which is what keeps the two modes in parity.
 
 `mandante` CLI subcommands: `scan`, `explain`, `hook`, `measure coverage|corpus|throughput`,

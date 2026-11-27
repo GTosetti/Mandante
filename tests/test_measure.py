@@ -177,5 +177,6 @@ def test_measure_cli(
     )
     result = json.loads(capsys.readouterr().out)
     assert code == (0 if result["ok"] else 1)
-    assert len(result["matrix"]) == 20 and len(result["rules"]) == 15
+    scenarios = measure.load_expected(data_dir / "expected.toml")
+    assert len(result["matrix"]) == len(scenarios) == 21 and len(result["rules"]) == 15
     assert cli.main(["measure", "corpus", str(tmp_path / "missing")]) == 2

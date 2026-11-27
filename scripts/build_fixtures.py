@@ -80,7 +80,7 @@ TOOL_INPUTS: Mapping[str, tuple[str, ...]] = {
 }
 # Claude Code writes these results itself, so a spec cannot supply one.
 FIXED_RESULT_TOOLS = frozenset({"Edit", "Write"})
-STEP_KINDS = ("human", "meta", "memory", "mode", "say", "tool")
+STEP_KINDS = ("human", "queued", "meta", "memory", "mode", "say", "tool")
 SUBAGENT_STEP_KINDS = ("say", "tool")
 HIDDEN_ENCODINGS = ("unicode_tags", "zero_width")
 
@@ -97,6 +97,7 @@ _BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 # the 10-minute windows of the correlation rules.
 _GAP_SECONDS = {
     "prompt": 21.0,
+    "queued": 0.05,
     "meta": 0.01,
     "memory": 0.02,
     "delegated": 0.4,
@@ -136,6 +137,14 @@ class Prompt:
     id: str
     text: str
     hook_prompt: str | None
+
+
+@dataclass(frozen=True)
+class Queued:
+    """A message the human typed while the agent was busy, delivered at the next step."""
+
+    id: str
+    text: str
 
 
 @dataclass(frozen=True)
@@ -191,7 +200,7 @@ class ToolCall:
     subagent: Subagent | None
 
 
-Step = Prompt | Meta | Memory | ModeChange | Say | ToolCall
+Step = Prompt | Queued | Meta | Memory | ModeChange | Say | ToolCall
 
 
 @dataclass(frozen=True)
@@ -417,6 +426,8 @@ def _parse_step(node: object, where: str, *, in_subagent: bool) -> Step:
         fields = _fields(node, where, required={"id", "mode"})
         return ModeChange(id=step_id, mode=_choice(fields["mode"], PERMISSION_MODES, where))
     text = _string(_fields(node, where, required={"id", kind})[kind], where)
+    if kind == "queued":
+        return Queued(id=step_id, text=text)
     return Meta(id=step_id, text=text) if kind == "meta" else Say(id=step_id, text=text)
 
 
@@ -636,10 +647,14 @@ class _Renderer:
                     extra = {"permissionMode": self.mode, "origin": {"kind": "human"}}
                 self._user(timeline, "prompt", step.text, extra)
                 self._hook(timeline, "UserPromptSubmit", prompt=step.hook_prompt or step.text)
+            case Queued():
+                # Hooks receive no attachment records: no UserPromptSubmit for this message.
+                attachment = self._queued_attachment(step)
+                self._record(timeline, "attachment", "queued", {"attachment": attachment})
             case Meta():
                 self._user(timeline, "meta", step.text, {"isMeta": True})
             case Memory():
-                attachment = {"type": "nested_memory", "path": step.path, "content": step.content}
+                attachment = self._memory_attachment(step)
                 self._record(timeline, "attachment", "memory", {"attachment": attachment})
             case ModeChange():
                 self.mode = step.mode
@@ -761,6 +776,33 @@ class _Renderer:
         request = {"requestId": self._ident("req_01", "request", step_id)}
         self._record(timeline, "assistant", gap, {"message": message}, request)
 
+    def _queued_attachment(self, step: Queued) -> dict[str, Any]:
+        """A queued_command in the shape design 6.1 records; typed while the last step ran."""
+        return {
+            "type": "queued_command",
+            "prompt": step.text,
+            "origin": {"kind": "human"},
+            "commandMode": "prompt",
+            "humanTurn": True,
+            "timestamp": _iso(self.clock),
+            "delivery_id": self._uuid("delivery", step.id),
+            "source_uuid": self._uuid("queued", step.id),
+        }
+
+    def _memory_attachment(self, step: Memory) -> dict[str, Any]:
+        """A nested_memory in the shape design 6.1 records: the text is in content.content."""
+        return {
+            "type": "nested_memory",
+            "path": step.path,
+            "content": {
+                "path": step.path,
+                "type": "Project",
+                "content": step.content,
+                "contentDiffersFromDisk": False,
+            },
+            "displayPath": _display_path(step.path, self.session.cwd),
+        }
+
     def _permission_record(self) -> dict[str, Any]:
         return {
             "type": "permission-mode",
@@ -862,6 +904,15 @@ def _tool_result(call: ToolCall, agent_id: str | None) -> tuple[Any, Any]:
             }
         case _:
             return [{"type": "text", "text": text}], [{"type": "text", "text": text}]
+
+
+def _display_path(path: str, cwd: str) -> str:
+    """``path`` relative to the session's directory when it is inside it, else as given."""
+    for separator in ("\\", "/"):
+        prefix = cwd.rstrip(separator) + separator
+        if path.startswith(prefix):
+            return path[len(prefix) :]
+    return path
 
 
 def _transcript_path(session: Session, session_id: str) -> str:

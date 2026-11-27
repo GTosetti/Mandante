@@ -16,7 +16,8 @@ valuable first. The gaps come from the incident review in [threat-model.md](thre
 - **OpenTelemetry input.** OTel events are not read (see the limits below).
 - **Blocking.** mandante detects and explains; it never denies a tool call.
 - **Tool definitions as sources.** Instructions in an MCP tool's description are not a
-  provenance source, so what they cause is `unattributed`.
+  provenance source, so what they cause is `unattributed`. (The instructions an MCP server adds
+  to the context, and the descriptions of installed skills, are sources in transcript mode.)
 - **Hidden-text decoding.** Unicode tags and zero-width characters raise markers but are not
   decoded before indicators are extracted.
 - **Semantic matching.** Attribution is equality of normalized indicators; a paraphrased or
@@ -25,8 +26,10 @@ valuable first. The gaps come from the incident review in [threat-model.md](thre
 - **Some execution paths.** Writes to `.vscode/tasks.json`, git hooks, hook templates and
   repository git configuration, and `~/.ssh/authorized_keys` get no sink class; MDT-004 does
   not know VS Code's MCP `servers` key, and sees only an Edit's replacement text.
-- **Hook-mode attachments.** Hooks receive no attachment records (`CLAUDE.md`, `@file`, other
-  hooks' context, skill bodies), so that content is a source only in transcript mode.
+- **Hook-mode attachments.** Hooks receive no attachment records (`CLAUDE.md`, auto memory,
+  `@file`, files edited outside the agent, other hooks' context, MCP server instructions, the
+  skill listing, queued messages, skill bodies), so that content is a source only in transcript
+  mode, and a follow-up the human queued has human precedence only there.
 - **CI logs.** Agent runs in CI (for example `claude-code-action`) are out of scope.
 - **Log integrity.** The events file has no signature or hash chain.
 
@@ -123,8 +126,9 @@ Each item comes from a row of the threat model:
   result's `originalFile` so MDT-004 sees the whole file.
 - Read new `attachment` records from the payload's `transcript_path` at UserPromptSubmit and
   PreToolUse (bounded tail, per-session offset, regular non-symlink file under the Claude
-  projects directory), so hook mode gets `CLAUDE.md`, `@file`, hook context and skill bodies as
-  sources.
+  projects directory), so hook mode gets `CLAUDE.md`, auto memory, `@file`, hook context, MCP
+  server instructions, the skill listing, queued messages and skill bodies as sources, through
+  the transcript adapter's attachment readers.
 - Give MCP tool calls a sink class when their arguments match a secret pattern.
 - Treat MCP tool definitions as a source class, once transcripts or hooks expose them.
 - Decode Unicode tags and drop zero-width and bidi characters before extraction, and record

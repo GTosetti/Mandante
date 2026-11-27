@@ -171,10 +171,12 @@ Sigma; see [design section 2](design.md#2-scope)).
   `~/.claude.json`), which MDT-013 marks and MDT-006 alerts on when the path came from
   untrusted content; MDT-004 does not fire on a removal.
 - **Hook mode receives no attachment records**: `CLAUDE.md` and other `nested_memory` content
-  (scenario s10), `@file` attachments, other hooks' `additionalContext`, and skill bodies or
-  custom slash-command expansions are sources, and checked for injection markers, only in
-  transcript mode; MDT-005, MDT-006, MDT-012 and MDT-102 tied to them fire only in an offline
-  scan. A `Read` of the same file is a source in both modes.
+  (scenario s10), the auto memory, `@file` attachments, files edited outside the agent, other
+  hooks' `additionalContext`, MCP server instructions, the skill listing, queued messages, and
+  skill bodies or custom slash-command expansions are sources, and checked for injection
+  markers, only in transcript mode; MDT-005, MDT-006, MDT-012 and MDT-102 tied to them fire
+  only in an offline scan. A `Read` of the same file is a source in both modes, and a follow-up
+  the human queued has human precedence only in transcript mode (scenario b09).
 - **A host the human named directs what no page spells out.** Human precedence decides on exact
   matches first, so a payload URL a page spells out is untrusted even on a host the human
   named; but a URL on that host that no untrusted source spells exactly (one the model makes
