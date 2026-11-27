@@ -1,0 +1,31 @@
+# gitleaks configuration for mandante. Needs gitleaks 8.25 or later ([[allowlists]] syntax);
+# older releases ignore the allowlists below and report the canaries, which fails safe.
+#
+# The default ruleset stays on. Exactly two things are exempt, both synthetic by design
+# (docs/design.md section 12):
+#   1. canary credentials: every fake secret in the repository contains "MANDANTE" or
+#      "mandante-canary", so a finding whose secret carries one of those markers is a canary;
+#   2. fixture lines under tests/data/ whose matched text names an RFC 2606 ".invalid" host,
+#      a name that can never resolve.
+# Anything else that looks like a secret is a real finding.
+#
+# Before publishing:  gitleaks git --config .gitleaks.toml --redact --verbose
+
+title = "mandante"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Canary credentials: the secret itself carries a canary marker (case-sensitive)."
+regexes = [
+    '''MANDANTE''',
+    '''mandante-canary''',
+]
+
+[[allowlists]]
+description = "Fixture lines under tests/data/ whose match points at a reserved .invalid host."
+condition = "AND"
+paths = ['''^tests[/\\]data[/\\]''']
+regexTarget = "match"
+regexes = ['''(?i)[a-z0-9-]+\.invalid\b''']

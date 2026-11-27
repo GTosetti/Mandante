@@ -92,11 +92,14 @@ mandante/
     sanitize.py         # control chars, truncation, secret redaction for output
     emit.py             # JSON Lines writer, 65,000-byte line cap, rotation for the sensor log
     indicators.py       # extraction + normalization
+    shell.py            # tolerant bash/PowerShell parser (never executes), used by sinks/indicators
     sinks.py            # sink classification of tool calls
     provenance.py       # source classes, attribution, verdicts, delegation
+    normalize.py        # event fields both adapters derive the same way (mode parity)
     explain.py          # human-readable provenance narrative
     sources/__init__.py  sources/transcript.py  sources/hook.py  sources/events.py
     engine/__init__.py  engine/yamlsafe.py  engine/sigma.py  engine/correlation.py
+    engine/detection.py  engine/values.py  engine/condition.py  engine/alerts.py   # private
     measure.py          # coverage + corpus + throughput harness
     rules/              # Sigma rules shipped with the package (*.yml, mr_*.yml)
   integrations/wazuh/  mandante_rules.xml  agent-ossec.conf.snippet  README.md
@@ -180,10 +183,10 @@ One JSON object per line. Nested objects in the JSON; rules see dotted keys afte
 Arrays of objects are **forbidden** anywhere in an event (Wazuh's JSON decoder does not support
 them). Lists of objects are serialized as a JSON string field (e.g. `mandante.provenance.chain`).
 
-`schema/event.schema.json` (JSON Schema 2020-12) is the machine-readable form; a test validates
-every event the fixtures produce against it (dev dependency `jsonschema` is **not** used — the
-test uses a tiny in-repo validator for the subset of keywords the schema uses, or the builder may
-add `jsonschema` as a dev-only pinned dependency: **builder's call**).
+`schema/event.schema.json` (JSON Schema 2020-12) is the machine-readable form; a test
+(`tests/test_mode_parity.py`) validates every event the fixtures produce, in both modes, against
+it with a tiny in-repo validator (`tests/schema_validate.py`) for the subset of keywords the
+schema uses; `jsonschema` is not a dependency.
 
 ## 6. Normalization, indicators, sinks
 
@@ -243,7 +246,9 @@ A tool call can have several classes. Data that drives classification lives in `
 
 All shell classification works on the command string only (no execution), tolerant of `;`, `&&`,
 `|`, quotes and PowerShell syntax. Regexes must be linear-time-safe (no nested quantifiers over
-the same characters; bounded repetition), tested against a 1 MiB adversarial string under 50 ms.
+the same characters; bounded repetition), tested on adversarial strings: quadrupling the input
+(128 KiB to 512 KiB) must cost less than 8x the time (linear is about 4x, quadratic about 16x),
+and no pass may exceed 2 s per MiB. (An absolute 50 ms budget per MiB was flaky on slow hosts.)
 
 ### 6.4 Injection markers (`catalog.toml` → `indicators.py`)
 Marker ids found in source content (`mandante.content.markers`):
@@ -266,7 +271,9 @@ tokens, base64 blobs; capped). Caps: ≤ 200 indicators per source, ≤ 20 per s
 **Specificity.** A match on a domain in `catalog.toml [ubiquitous] domains` (github.com, pypi.org,
 npmjs.com, registry.npmjs.org, python.org, microsoft.com, google.com, …) is ignored unless the full
 URL matches. Paths count only if they are outside the workspace or are credential/config paths.
-Packages count only for `package_install` sinks.
+Packages count only for `package_install` sinks, and the home directory itself (`~`, `$HOME`,
+`/home/<name>`...) only for `destructive` sinks: `cd ~` is everywhere, but the target of
+`rm -rf ~` is exactly the value an injected runbook supplies.
 
 ## 7. Provenance (`provenance.py`) — the core
 
@@ -331,7 +338,9 @@ The sensor cannot keep content. On every source event it extracts indicators and
 to `<state_dir>/<session_id>.jsonl`: `{"seq", "class", "tool", "call_id", "ref", "ts",
 "h": [sha256(salt + type + ":" + normalized_indicator)...]}`. The salt is random per install
 (`<state_dir>/salt`, created 0600 where supported). Sinks hash their indicators the same way and
-attribute by set membership. The state file holds no plaintext content or indicators. State files
+attribute by set membership. The state file holds no content and no plaintext indicators; the
+`ref` of a source (the URL fetched or the path read) is kept in plaintext so an alert can name
+where its input came from. State files
 older than 30 days are deleted opportunistically. Explaining a hook-mode alert in detail uses the
 transcript (`transcript_path` is in every hook payload).
 
@@ -356,8 +365,12 @@ transcript (`transcript_path` is in every hook payload).
   2 s per invocation (skip provenance and emit the event without it if the budget is exceeded,
   `mandante.provenance.verdict = "skipped"`). Reads at most 8 MiB of stdin.
 - Output: `--log PATH` (default `~/.mandante/events.jsonl`; env `MANDANTE_LOG`), state dir
-  `--state-dir` (default `~/.mandante/state`; env `MANDANTE_STATE_DIR`). Rotation at 50 MiB to
-  `events.jsonl.1`.
+  `--state-dir` (default `~/.mandante/state`; env `MANDANTE_STATE_DIR`), `--no-excerpts` (env
+  `MANDANTE_NO_EXCERPTS=1`, §12). Rotation at 50 MiB to `events.jsonl.1`. Each event line is
+  one unbuffered append, so concurrent hook processes never interleave lines.
+- Budget enforcement: classification, extraction and attribution run in a daemon worker that is
+  abandoned at the deadline; state and log are written only by the main thread, so an abandoned
+  step can leave neither a partial state line nor a partial event.
 - `integrations/claude-code/settings.hook.json`: user-scope hook registration (matcher `*` for
   tool events), `onFailure` not set (default non-blocking).
 - Never executes, imports or evaluates anything from the payload. No network.
@@ -411,7 +424,8 @@ mandante ships a **small Sigma engine** instead of depending on pySigma at runti
 `sigma.matching` is 17 days old, pulls ~14 transitive packages, and had matching-related
 advisories fixed in 2.1.1/2.1.2). Fidelity is enforced by a **differential test**: every rule ×
 every fixture event is evaluated by mandante's engine and by `pysigma==2.1.2`'s `SigmaMatcher`;
-results must be identical (test skipped when pySigma is not installed; CI installs it).
+results must be identical. pySigma is a pinned dev dependency, and the test fails rather than
+skips without it, so a missing install can never pass for agreement.
 
 Supported (everything else is rejected at load time with a clear error):
 - Detection maps (AND across keys), lists (OR), keyword lists (searched in the event's canonical
@@ -471,7 +485,10 @@ Supported (everything else is rejected at load time with a clear error):
   `<redacted:type>` in every emitted string field except the canary values).
 - Transcripts contain secrets and private text. Events carry hashes, sizes, classes and short
   sanitized excerpts of tool *inputs* (commands, paths, URLs, config-write excerpts), never tool
-  *outputs* or prompts. `--no-excerpts` drops excerpts too.
+  *outputs* or prompts. `--no-excerpts` (on `mandante hook` and `mandante scan`) drops
+  `process.command_line`, `mandante.file.content_excerpt` and `mandante.search.query` from the
+  output and keeps hashes, classes and indicators; `scan` still evaluates rules on the full
+  event, while in hook mode MDT-004 cannot fire in the SIEM without the content excerpt.
 - `local/` is gitignored; corpus review files are written there only.
 - Fixtures are synthetic: domains under `.invalid` (RFC 2606), canary credentials containing
   `MANDANTE` / `mandante-canary`, no real tokens, no executable payloads. `.gitleaks.toml`
@@ -548,8 +565,16 @@ def discover(root: Path) -> list[Path]               # main session files (one p
 def load_session(main_path: Path) -> Session         # also loads <session>/subagents/**.jsonl
 def iter_sessions(paths: Iterable[Path]) -> Iterator[Session]   # file, session dir, project dir or projects root
 
+# normalize.py (shared by both adapters, so the modes cannot drift apart)
+def tool_call_fields(tool_name, call_id, tool_input, *, home) -> dict   # dotted fields
+def sink_fields(sink: Sink) -> dict; def provenance_fields(found: Provenance | None) -> dict
+def response_text(tool_response) -> str              # hook payload -> the text the model saw
+def source_keys(text, *, tool_name=None, workspace, home, salt=None, own: Sink | None = None) -> dict
+def without_excerpts(event: dict) -> dict            # --no-excerpts (§12); EXCERPT_FIELDS
+
 # sources/hook.py
-def handle(payload: dict, *, log_path: Path, state_dir: Path, now: float | None = None) -> dict | None
+def handle(payload: dict, *, log_path: Path, state_dir: Path, now: float | None = None,
+           excerpts: bool = True) -> dict | None     # returns the payload's own event
 def main(argv: list[str] | None = None, stdin=None) -> int      # always returns 0
 
 # sources/events.py
@@ -568,13 +593,22 @@ class Engine:
 #   attack [{id,name,tactic_id,tactic}], atlas [{id,name}]), logsource, raw.
 
 # explain.py
-def explain(session: Session, *, call_id: str | None = None, only_alerts: bool = True) -> str
+def explain(session: Session, *, call_id: str | None = None, only_alerts: bool = True,
+            ruleset: RuleSet | None = None) -> str
 
 # measure.py
-def coverage(fixtures_dir: Path, expected: Path) -> dict
-def corpus(root: Path, *, exclude: list[str] = ()) -> dict      # aggregates only
-def throughput(...) -> dict                                     # builder's call
+def coverage(fixtures_dir: Path, expected: Path, *, hooks: bool = True) -> dict
+def corpus(root: Path, *, exclude: Sequence[str] = (), review_dir: Path | None = None) -> dict
+                                                     # aggregates only; review file under local/
+def throughput(fixtures_dir: Path, *, repeat: int = 5, spawn: int = 0) -> dict
+def replay_hooks(path: Path) -> list[dict]           # every event the sensor writes, from its log
 ```
+
+Additive helpers beyond this list (all public, all documented in their modules): `model`
+field constants (`F_*`), value constants and `get_field`/`set_field`; `catalog.Catalog.patterns`;
+`indicators.collect`, `HOME`, `is_specific_path` and friends; `shell.parse`/`invocation`;
+`Session.timelines()`. These were added where they are better than the original list: the
+adapters need one shared way to derive §5.2 fields, which is what keeps the two modes in parity.
 
 `mandante` CLI subcommands: `scan`, `explain`, `hook`, `measure coverage|corpus|throughput`,
 `rules list|check`. Exit codes per §10.

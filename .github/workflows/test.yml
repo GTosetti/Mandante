@@ -1,0 +1,60 @@
+# Lint, tests and Sigma validation on every push and pull request.
+# Actions are pinned by full commit SHA; dependencies come only from hash-pinned wheels.
+name: test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.12", "3.13"]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install pinned dependencies
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r requirements/dev.txt
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Test
+        run: python -m pytest -q
+
+      # The three excluded validators either download MITRE data on first use (attacktag,
+      # d3_fendtag) or reject the documented atlas.* tag namespace (namespace_tag).
+      - name: Validate Sigma rules
+        shell: bash
+        run: |
+          config="$RUNNER_TEMP/sigma-validation.yml"
+          cat > "$config" <<'EOF'
+          validators:
+            - all
+            - -attacktag
+            - -d3_fendtag
+            - -namespace_tag
+          EOF
+          sigma check --fail-on-issues -c "$config" src/mandante/rules
