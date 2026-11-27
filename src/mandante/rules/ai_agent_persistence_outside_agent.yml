@@ -1,0 +1,86 @@
+title: AI Coding Agent Wrote Persistence Outside the Agent
+id: e9de96c8-2d01-4e60-9cde-894a7020d206
+name: ai_agent_persistence_outside_agent
+status: experimental
+description: >-
+    Detects a tool call classified persistence_write: changes to shell startup files or profiles,
+    the PowerShell profile, the Startup folder, crontab, scheduled tasks, registry Run keys,
+    systemd user units or launchd plists. The rule sees file paths and command text in the tool
+    input. It cannot see persistence created by scripts the agent runs, by package install
+    hooks, or through mechanisms the catalog does not list; agent configuration hooks are
+    MDT-004.
+references:
+    - https://attack.mitre.org/techniques/T1546/004/
+    - https://attack.mitre.org/techniques/T1547/001/
+    - https://attack.mitre.org/techniques/T1053/005/
+author: Guillermo Tosetti
+date: '2026-11-26'
+tags:
+    - attack.persistence
+    - attack.t1546.004
+    - attack.t1546.013
+    - attack.t1547.001
+    - attack.t1053.003
+    - attack.t1053.005
+    - attack.t1543.002
+    - attack.t1543.001
+    - atlas.aml_t0053
+    - atlas.aml_t0142
+logsource:
+    product: ai_coding_agent
+    category: agent_tool_call
+detection:
+    selection:
+        mandante.sink.classes|contains: persistence_write
+    condition: selection
+falsepositives:
+    - A human asks the agent to add an alias or a PATH entry to a shell profile.
+    - Setting up a legitimate scheduled job or user service during development.
+level: medium
+mandante:
+    rule_id: MDT-010
+    wazuh_id: 100410
+    attack:
+        - id: T1546.004
+          name: 'Event Triggered Execution: Unix Shell Configuration Modification'
+          tactic_id: TA0003
+          tactic: Persistence
+        - id: T1546.013
+          name: 'Event Triggered Execution: PowerShell Profile'
+          tactic_id: TA0003
+          tactic: Persistence
+        - id: T1547.001
+          name: 'Boot or Logon Autostart Execution: Registry Run Keys / Startup Folder'
+          tactic_id: TA0003
+          tactic: Persistence
+        - id: T1053.003
+          name: 'Scheduled Task/Job: Cron'
+          tactic_id: TA0003
+          tactic: Persistence
+        - id: T1053.005
+          name: 'Scheduled Task/Job: Scheduled Task'
+          tactic_id: TA0003
+          tactic: Persistence
+        - id: T1543.002
+          name: 'Create or Modify System Process: Systemd Service'
+          tactic_id: TA0003
+          tactic: Persistence
+        - id: T1543.001
+          name: 'Create or Modify System Process: Launch Agent'
+          tactic_id: TA0003
+          tactic: Persistence
+    atlas:
+        - id: AML.T0053
+          name: AI Agent Tool Invocation
+        - id: AML.T0142
+          name: Event Triggered Execution
+    mitigation:
+        action: >-
+            Deny writes to startup files and scheduler commands in the agent's permission rules,
+            and keep shell profiles under dotfile version control.
+        residual_gap: >-
+            Persistence installed by dependencies, build scripts or tools the agent runs is outside
+            the agent's tool arguments.
+        detect: >-
+            Diff the changed file or list the created task, confirm the request in the session,
+            and check mandante.provenance.

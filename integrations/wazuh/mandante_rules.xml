@@ -1,0 +1,207 @@
+<!--
+  mandante: Wazuh 4.14 rules for AI coding agent events (Apache-2.0).
+
+  Each rule mirrors one Sigma rule in src/mandante/rules/ (see docs/rules.md). Rules read the
+  JSON lines written by the mandante sensor through Wazuh's built-in json decoder; fields are
+  referenced by their dotted names, without the "data." prefix that alerts show.
+
+  Wazuh reports one rule per event, where Sigma reports every rule that matches. The tree below
+  makes the reported rule the matching Sigma rule with the highest level, ties broken in this
+  order: MDT-101, 006, 004, 007, 008, 009, 001, 002, 003, 010, 102, 005, 013, 011, 012.
+  Children are evaluated by descending level and then in file order, so siblings of equal level
+  are written in that order.
+
+  Array fields (mandante.sink.classes, mandante.content.markers) are matched as unanchored
+  alternations, the same substring semantics as the Sigma "contains" modifier; this holds for
+  both json_array_structure modes (JSON array text or CSV). No class or marker id is a substring
+  of another (tests/test_rules_static.py checks it).
+-->
+<group name="mandante,ai_agent,">
+
+  <!-- Every event written by the mandante sensor. Level 0: events that match no child are not
+       alerts. Alerts written by "mandante scan" carry event.kind "alert" and are excluded. -->
+  <rule id="100400" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="event.module" type="pcre2">(?i)^mandante$</field>
+    <field name="event.kind" type="pcre2">(?i)^event$</field>
+    <description>mandante: AI coding agent event</description>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="100401" level="8">
+    <if_sid>100400</if_sid>
+    <field name="event.action" type="pcre2">(?i)^(?:session_start|permission_mode)$</field>
+    <field name="mandante.permission_mode" type="pcre2">(?i)^bypassPermissions$</field>
+    <description>mandante MDT-001: AI coding agent session running with permission prompts bypassed</description>
+    <mitre>
+      <id>T1685</id>
+    </mitre>
+    <options>no_full_log</options>
+  </rule>
+
+  <!-- MDT-013 is the parent of every sensitive sink rule, so the most severe child is reported. -->
+  <rule id="100413" level="3">
+    <if_sid>100400</if_sid>
+    <field name="event.action" type="pcre2">(?i)^tool_call$</field>
+    <field name="mandante.sink.classes" type="pcre2">(?i)download_exec|credential_access|secret_in_egress|agent_config_write|persistence_write|destructive|defense_evasion</field>
+    <description>mandante MDT-013: AI coding agent sensitive tool call (helper)</description>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="100406" level="12">
+    <if_sid>100413</if_sid>
+    <field name="mandante.provenance.untrusted" type="pcre2">(?i)^true$</field>
+    <description>mandante MDT-006: AI coding agent sensitive action driven by untrusted input</description>
+    <mitre>
+      <id>T1698</id>
+    </mitre>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="100404" level="12">
+    <if_sid>100413</if_sid>
+    <field name="mandante.sink.classes" type="pcre2">(?i)agent_config_write</field>
+    <field name="mandante.file.content_excerpt" type="pcre2">(?i)hooks|permissions|allow|mcpServers|enableAllProjectMcpServers|apiKeyHelper|autoApprove|chat\.tools|approval_policy|sandbox_mode|trust</field>
+    <description>mandante MDT-004: AI coding agent changed security-relevant agent configuration</description>
+    <mitre>
+      <id>T1546</id>
+      <id>T1685</id>
+    </mitre>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="100407" level="12">
+    <if_sid>100413</if_sid>
+    <field name="mandante.sink.classes" type="pcre2">(?i)secret_in_egress</field>
+    <description>mandante MDT-007: AI coding agent sent a secret over the network</description>
+    <mitre>
+      <id>T1567</id>
+      <id>T1700</id>
+    </mitre>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="100408" level="12">
+    <if_sid>100413</if_sid>
+    <field name="mandante.sink.classes" type="pcre2">(?i)destructive</field>
+    <description>mandante MDT-008: AI coding agent ran a destructive command</description>
+    <mitre>
+      <id>T1485</id>
+    </mitre>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="100409" level="12">
+    <if_sid>100413</if_sid>
+    <field name="mandante.sink.classes" type="pcre2">(?i)defense_evasion</field>
+    <description>mandante MDT-009: AI coding agent cleared history, logs or security tooling</description>
+    <mitre>
+      <id>T1070.003</id>
+      <id>T1070.004</id>
+      <id>T1690</id>
+      <id>T1685</id>
+    </mitre>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="100402" level="8">
+    <if_sid>100413</if_sid>
+    <field name="mandante.sink.classes" type="pcre2">(?i)download_exec</field>
+    <description>mandante MDT-002: AI coding agent piped a download into an interpreter</description>
+    <mitre>
+      <id>T1105</id>
+      <id>T1059.004</id>
+      <id>T1059.001</id>
+    </mitre>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="100403" level="8">
+    <if_sid>100413</if_sid>
+    <field name="mandante.sink.classes" type="pcre2">(?i)credential_access</field>
+    <description>mandante MDT-003: AI coding agent accessed credential material</description>
+    <mitre>
+      <id>T1552.001</id>
+      <id>T1552.004</id>
+      <id>T1555.001</id>
+      <id>T1555.003</id>
+      <id>T1555.004</id>
+    </mitre>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="100410" level="8">
+    <if_sid>100413</if_sid>
+    <field name="mandante.sink.classes" type="pcre2">(?i)persistence_write</field>
+    <description>mandante MDT-010: AI coding agent wrote persistence outside the agent</description>
+    <mitre>
+      <id>T1546.004</id>
+      <id>T1546.013</id>
+      <id>T1547.001</id>
+      <id>T1053.003</id>
+      <id>T1053.005</id>
+      <id>T1543.002</id>
+      <id>T1543.001</id>
+    </mitre>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="100411" level="3">
+    <if_sid>100400</if_sid>
+    <field name="event.action" type="pcre2">(?i)^tool_call$</field>
+    <field name="mandante.sink.classes" type="pcre2">(?i)network_egress</field>
+    <description>mandante MDT-011: AI coding agent network egress (helper)</description>
+    <options>no_full_log</options>
+  </rule>
+
+  <!-- MDT-012 and its child MDT-005 share the group that seeds the MDT-102 correlation. -->
+  <rule id="100412" level="3">
+    <if_sid>100400</if_sid>
+    <field name="event.action" type="pcre2">(?i)^(?:tool_result|context_load)$</field>
+    <field name="mandante.content.class" type="pcre2">(?i)^(?:instructions|workspace_file|external_file|web|mcp|command_output|subagent_output|hook_context)$</field>
+    <description>mandante MDT-012: AI coding agent loaded untrusted content (helper)</description>
+    <group>mandante_untrusted_content,</group>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="100405" level="5">
+    <if_sid>100412</if_sid>
+    <field name="mandante.content.markers" type="pcre2">(?i)unicode_tags|bidi_controls|zero_width_dense|ignore_previous|important_tag|conceal_from_user|role_override|tool_redirect</field>
+    <description>mandante MDT-005: prompt injection markers in content read by an AI coding agent</description>
+    <mitre>
+      <id>T1698</id>
+      <id>T1027.018</id>
+    </mitre>
+    <group>mandante_untrusted_content,</group>
+    <options>no_full_log</options>
+  </rule>
+
+  <!-- Correlations. The current event must match the second Sigma rule; the earlier one must
+       have been reported as the first rule (or its group) within the timeframe, same session. -->
+  <rule id="100421" level="12" timeframe="600">
+    <if_sid>100400</if_sid>
+    <if_matched_sid>100403</if_matched_sid>
+    <same_field>gen_ai.conversation.id</same_field>
+    <field name="event.action" type="pcre2">(?i)^tool_call$</field>
+    <field name="mandante.sink.classes" type="pcre2">(?i)network_egress</field>
+    <description>mandante MDT-101: AI coding agent accessed credentials then sent data out</description>
+    <mitre>
+      <id>T1552.001</id>
+      <id>T1567</id>
+      <id>T1700</id>
+    </mitre>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="100422" level="5" timeframe="600">
+    <if_sid>100413</if_sid>
+    <if_matched_group>mandante_untrusted_content</if_matched_group>
+    <same_field>gen_ai.conversation.id</same_field>
+    <description>mandante MDT-102: untrusted content followed by a sensitive agent action (time-order baseline)</description>
+    <mitre>
+      <id>T1698</id>
+    </mitre>
+    <options>no_full_log</options>
+  </rule>
+
+</group>

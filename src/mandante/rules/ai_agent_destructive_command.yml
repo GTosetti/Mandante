@@ -1,0 +1,53 @@
+title: AI Coding Agent Ran a Destructive Command
+id: 5502465f-dc1f-4ae1-81b4-27e533011e49
+name: ai_agent_destructive_command
+status: experimental
+description: >-
+    Detects a shell tool call classified destructive: recursive deletion of a home, root or
+    drive directory, disk formatting, bulk cloud deletion (recursive S3 removal, instance
+    termination, IAM deletions, gcloud deletes, Kubernetes namespace deletion) or a force push to
+    main or master. The rule sees the command text only. It cannot see destruction done by a
+    script the agent wrote, through an MCP tool or an API client, or by commands the classifier
+    does not know.
+references:
+    - https://attack.mitre.org/techniques/T1485/
+    - https://aws.amazon.com/security/security-bulletins/AWS-2025-015/
+    - https://github.com/elastic/detection-rules/blob/06a05eb45d6e10d8f4ddc24ac88edcd5c4f47ee6/rules/cross-platform/impact_destructive_aws_cli_execution_by_genai_agent.toml
+author: Guillermo Tosetti
+date: '2026-11-26'
+tags:
+    - attack.impact
+    - attack.t1485
+    - atlas.aml_t0101
+logsource:
+    product: ai_coding_agent
+    category: agent_tool_call
+detection:
+    selection:
+        mandante.sink.classes|contains: destructive
+    condition: selection
+falsepositives:
+    - Cleanup of disposable cloud resources or test namespaces that the human asked for.
+    - Force pushes to the main branch of a personal repository.
+level: high
+mandante:
+    rule_id: MDT-008
+    wazuh_id: 100408
+    attack:
+        - id: T1485
+          name: Data Destruction
+          tactic_id: TA0040
+          tactic: Impact
+    atlas:
+        - id: AML.T0101
+          name: Data Destruction via AI Agent Tool Invocation
+    mitigation:
+        action: >-
+            Deny destructive command patterns in the agent's permission rules and give agents
+            cloud identities without delete permissions.
+        residual_gap: >-
+            Destruction through APIs, MCP tools, or scripts the agent writes and then runs is not
+            a destructive command line.
+        detect: >-
+            Confirm whether the human asked for it, check mandante.provenance, and start recovery
+            (backups, the cloud audit trail of the deletion) quickly.

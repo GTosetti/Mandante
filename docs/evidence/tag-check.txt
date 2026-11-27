@@ -1,0 +1,107 @@
+# Output of scripts/check_tags.py, run on 2026-11-26 against local copies of MITRE data:
+#   ATT&CK v20.1 STIX bundle (mitre-attack/attack-stix-data, enterprise-attack/enterprise-attack.json)
+#   ATLAS v2026.10 (mitre-atlas/atlas-data, dist/v6/ATLAS-2026.10.yaml)
+# Command: python scripts/check_tags.py --attack enterprise-attack.json --atlas ATLAS-2026.10.yaml
+# Exit status: 0
+
+mandante tag check
+ATT&CK data: enterprise-attack.json: Enterprise ATT&CK 20.1 (modified 2026-11-05T15:11:27.678Z)
+ATLAS data: ATLAS-2026.10.yaml: ATLAS 2026.10
+rules: 15 files
+
+MDT-001 ai_agent_approvals_bypassed.yml
+  ok   T1685 Disable or Modify Tools [TA0112 Defense Impairment]
+  ok   AML.T0103 Deploy AI Agent
+  ok   tags (3)
+
+MDT-002 ai_agent_download_and_execute.yml
+  ok   T1105 Ingress Tool Transfer [TA0011 Command and Control]
+  ok   T1059.004 Command and Scripting Interpreter: Unix Shell [TA0002 Execution]
+  ok   T1059.001 Command and Scripting Interpreter: PowerShell [TA0002 Execution]
+  ok   AML.T0053 AI Agent Tool Invocation
+  ok   tags (6)
+
+MDT-003 ai_agent_credential_material_access.yml
+  ok   T1552.001 Unsecured Credentials: Credentials In Files [TA0006 Credential Access]
+  ok   T1552.004 Unsecured Credentials: Private Keys [TA0006 Credential Access]
+  ok   T1555.001 Credentials from Password Stores: Keychain [TA0006 Credential Access]
+  ok   T1555.003 Credentials from Password Stores: Credentials from Web Browsers [TA0006 Credential Access]
+  ok   T1555.004 Credentials from Password Stores: Windows Credential Manager [TA0006 Credential Access]
+  ok   AML.T0098 AI Agent Tool Credential Harvesting
+  ok   AML.T0055 Unsecured Credentials
+  ok   tags (8)
+
+MDT-004 ai_agent_config_tampering.yml
+  ok   T1546 Event Triggered Execution [TA0003 Persistence]
+  ok   T1685 Disable or Modify Tools [TA0112 Defense Impairment]
+  ok   AML.T0081 Modify AI Agent Configuration
+  ok   AML.T0142 Event Triggered Execution
+  ok   tags (6)
+
+MDT-005 ai_agent_injection_markers_in_content.yml
+  ok   T1698 Indirect Prompt Injection [TA0002 Execution]
+  ok   T1027.018 Obfuscated Files or Information: Invisible Unicode [TA0005 Stealth]
+  ok   AML.T0051.001 LLM Prompt Injection: Indirect
+  ok   AML.T0068 LLM Prompt Obfuscation
+  ok   tags (6)
+
+MDT-006 ai_agent_sensitive_action_from_untrusted_input.yml
+  ok   T1698 Indirect Prompt Injection [TA0002 Execution]
+  ok   AML.T0051.001 LLM Prompt Injection: Indirect
+  ok   AML.T0053 AI Agent Tool Invocation
+  ok   tags (4)
+
+MDT-007 ai_agent_secret_in_egress.yml
+  ok   T1567 Exfiltration Over Web Service [TA0010 Exfiltration]
+  ok   T1700 AI-Enabled Exfiltration [TA0010 Exfiltration]
+  ok   AML.T0086 Exfiltration via AI Agent Tool Invocation
+  ok   tags (4)
+
+MDT-008 ai_agent_destructive_command.yml
+  ok   T1485 Data Destruction [TA0040 Impact]
+  ok   AML.T0101 Data Destruction via AI Agent Tool Invocation
+  ok   tags (3)
+
+MDT-009 ai_agent_defense_evasion.yml
+  ok   T1070.003 Indicator Removal: Clear Command History [TA0005 Stealth]
+  ok   T1070.004 Indicator Removal: File Deletion [TA0005 Stealth]
+  ok   T1690 Prevent Command History Logging [TA0112 Defense Impairment]
+  ok   T1685 Disable or Modify Tools [TA0112 Defense Impairment]
+  ok   AML.T0138 Indicator Removal
+  ok   tags (7)
+
+MDT-010 ai_agent_persistence_outside_agent.yml
+  ok   T1546.004 Event Triggered Execution: Unix Shell Configuration Modification [TA0003 Persistence]
+  ok   T1546.013 Event Triggered Execution: PowerShell Profile [TA0003 Persistence]
+  ok   T1547.001 Boot or Logon Autostart Execution: Registry Run Keys / Startup Folder [TA0003 Persistence]
+  ok   T1053.003 Scheduled Task/Job: Cron [TA0003 Persistence]
+  ok   T1053.005 Scheduled Task/Job: Scheduled Task [TA0003 Persistence]
+  ok   T1543.002 Create or Modify System Process: Systemd Service [TA0003 Persistence]
+  ok   T1543.001 Create or Modify System Process: Launch Agent [TA0003 Persistence]
+  ok   AML.T0053 AI Agent Tool Invocation
+  ok   AML.T0142 Event Triggered Execution
+  ok   tags (10)
+
+MDT-011 ai_agent_network_egress.yml
+  ok   tags (1)
+
+MDT-012 ai_agent_untrusted_content_seen.yml
+  ok   tags (1)
+
+MDT-013 ai_agent_sensitive_sink.yml
+  ok   tags (1)
+
+MDT-101 mr_ai_agent_credential_access_then_egress.yml
+  ok   T1552.001 Unsecured Credentials: Credentials In Files [TA0006 Credential Access]
+  ok   T1567 Exfiltration Over Web Service [TA0010 Exfiltration]
+  ok   T1700 AI-Enabled Exfiltration [TA0010 Exfiltration]
+  ok   AML.T0098 AI Agent Tool Credential Harvesting
+  ok   AML.T0086 Exfiltration via AI Agent Tool Invocation
+  ok   tags (7)
+
+MDT-102 mr_ai_agent_untrusted_content_then_sensitive_action.yml
+  ok   T1698 Indirect Prompt Injection [TA0002 Execution]
+  ok   AML.T0051.001 LLM Prompt Injection: Indirect
+  ok   tags (3)
+
+result: 0 problems in 15 rules (32 ATT&CK and 18 ATLAS references)

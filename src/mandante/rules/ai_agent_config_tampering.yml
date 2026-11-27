@@ -1,0 +1,78 @@
+title: AI Coding Agent Changed Security-Relevant Agent Configuration
+id: 0dc85a67-a95c-4068-8b2e-8cae45433260
+name: ai_agent_config_tampering
+status: experimental
+description: >-
+    Detects a Write or Edit to an agent configuration file (Claude Code settings, .mcp.json,
+    ~/.claude.json, Cursor, Codex, Gemini or VS Code settings) whose new content mentions a key
+    that controls execution or approval: hooks, permissions and allow lists, MCP server
+    definitions, apiKeyHelper, auto-approval, approval or sandbox policy, or trust settings. The
+    rule sees the first 4,096 characters of the new content of file-tool writes. It does not see
+    configuration written by shell commands (no excerpt is recorded; MDT-013 still fires), keys
+    beyond the excerpt, or edits made outside the agent. Matching is by substring, so a key word
+    inside an unrelated value also matches.
+references:
+    - https://code.claude.com/docs/en/settings
+    - https://github.com/anthropics/claude-code/security/advisories/GHSA-4fgq-fpq9-mr3g
+    - https://msrc.microsoft.com/update-guide/vulnerability/CVE-2025-53773
+    - https://github.com/cursor/cursor/security/advisories/GHSA-4cxx-hrm3-49rm
+author: Guillermo Tosetti
+date: '2026-11-26'
+tags:
+    - attack.persistence
+    - attack.defense-impairment
+    - attack.t1546
+    - attack.t1685
+    - atlas.aml_t0081
+    - atlas.aml_t0142
+logsource:
+    product: ai_coding_agent
+    category: agent_tool_call
+detection:
+    selection_sink:
+        mandante.sink.classes|contains: agent_config_write
+    selection_key:
+        mandante.file.content_excerpt|contains:
+            - hooks
+            - permissions
+            - allow
+            - mcpServers
+            - enableAllProjectMcpServers
+            - apiKeyHelper
+            - autoApprove
+            - chat.tools
+            - approval_policy
+            - sandbox_mode
+            - trust
+    condition: selection_sink and selection_key
+falsepositives:
+    - A human asks the agent to add an MCP server, a hook or a permission rule.
+    - Edits to editor settings that happen to contain one of the key words, such as an unrelated allow list.
+level: high
+mandante:
+    rule_id: MDT-004
+    wazuh_id: 100404
+    attack:
+        - id: T1546
+          name: Event Triggered Execution
+          tactic_id: TA0003
+          tactic: Persistence
+        - id: T1685
+          name: Disable or Modify Tools
+          tactic_id: TA0112
+          tactic: Defense Impairment
+    atlas:
+        - id: AML.T0081
+          name: Modify AI Agent Configuration
+        - id: AML.T0142
+          name: Event Triggered Execution
+    mitigation:
+        action: >-
+            Deny Write and Edit on agent settings paths in the agent's own permission rules, and
+            manage hooks, MCP servers and permissions centrally (managed settings).
+        residual_gap: >-
+            Project-level files that the agent loads on its next start (.mcp.json, settings in a
+            cloned repository) stay an injection path until a human reviews them.
+        detect: >-
+            Diff the file against version control, read mandante.provenance for the source of the
+            change, and confirm the human asked for it before the next session loads it.

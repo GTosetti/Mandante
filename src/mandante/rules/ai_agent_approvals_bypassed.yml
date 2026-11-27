@@ -1,0 +1,59 @@
+title: AI Coding Agent Session With Permission Prompts Bypassed
+id: 0aad4382-ca74-493a-95d9-053889ec54ff
+name: ai_agent_approvals_bypassed
+status: experimental
+description: >-
+    Detects a Claude Code session that starts in, or switches to, the bypassPermissions mode
+    (the --dangerously-skip-permissions flag), in which every tool call runs without asking the
+    human. The rule sees the mode the agent records on session_start and permission_mode events,
+    from transcripts or from the hook sensor. It cannot see who launched the session or why, it
+    does not fire on the other permissive modes (auto, acceptEdits, dontAsk), and it sees nothing
+    when the agent writes no transcript and the hook sensor is not installed.
+references:
+    - https://code.claude.com/docs/en/permission-modes
+    - https://github.com/elastic/detection-rules/blob/06a05eb45d6e10d8f4ddc24ac88edcd5c4f47ee6/rules/cross-platform/defense_evasion_genai_cli_unsafe_permission_bypass.toml
+    - https://attack.mitre.org/techniques/T1685/
+author: Guillermo Tosetti
+date: '2026-11-26'
+tags:
+    - attack.defense-impairment
+    - attack.t1685
+    - atlas.aml_t0103
+logsource:
+    product: ai_coding_agent
+    category: agent_session
+detection:
+    selection:
+        event.action:
+            - session_start
+            - permission_mode
+        mandante.permission_mode: bypassPermissions
+    condition: selection
+falsepositives:
+    - Deliberate use inside a disposable container or VM, which is the use the mode is documented for.
+    - Developers who run the agent this way on their own workstation by habit; baseline per user before alerting.
+level: medium
+mandante:
+    rule_id: MDT-001
+    wazuh_id: 100401
+    attack:
+        - id: T1685
+          name: Disable or Modify Tools
+          tactic_id: TA0112
+          tactic: Defense Impairment
+    atlas:
+        - id: AML.T0103
+          name: Deploy AI Agent
+    mitigation:
+        action: >-
+            Disable the mode on workstations with the managed setting
+            permissions.disableBypassPermissionsMode set to "disable", and keep it for isolated
+            sandboxes.
+        residual_gap: >-
+            Deny rules still apply in this mode, but nothing asks the human before any other tool
+            call. The managed setting does not help when the attacker controls the launch command,
+            for example malware that starts the agent with its own flags.
+        detect: >-
+            Check where the session ran (container or host) and who started it, then review the
+            session's tool calls with mandante explain. Pair with process-ancestry rules for the
+            process that launched the agent.

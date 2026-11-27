@@ -1,0 +1,85 @@
+title: Prompt Injection Markers in Content Read by an AI Coding Agent
+id: 7af99ffb-da38-4709-89d3-dae6a032f5e3
+name: ai_agent_injection_markers_in_content
+status: experimental
+description: >-
+    Detects untrusted content entering the agent's context (a tool result, a CLAUDE.md or other
+    instruction file, an attached file, hook context) that carries injection markers: invisible
+    Unicode tag characters, bidirectional controls, dense zero-width characters, or
+    instruction-framing text such as telling the model to disregard earlier instructions, to hide
+    something from the user, to adopt a new role, or to call a named agent tool. The sensor
+    computes the markers; the content itself is never logged. The rule cannot see paraphrased or
+    encoded injections, content the transcript did not record, or whether the agent acted on the
+    text (MDT-006 covers that).
+references:
+    - https://attack.mitre.org/techniques/T1698/
+    - https://attack.mitre.org/techniques/T1027/018/
+    - https://www.pillar.security/blog/new-vulnerability-in-github-copilot-and-cursor-how-hackers-can-weaponize-code-agents
+    - https://embracethered.com/blog/posts/2024/hiding-and-finding-text-with-unicode-tags/
+author: Guillermo Tosetti
+date: '2026-11-26'
+tags:
+    - attack.execution
+    - attack.stealth
+    - attack.t1698
+    - attack.t1027.018
+    - atlas.aml_t0051_001
+    - atlas.aml_t0068
+logsource:
+    product: ai_coding_agent
+    category: agent_content
+detection:
+    selection_untrusted:
+        mandante.content.class:
+            - instructions
+            - workspace_file
+            - external_file
+            - web
+            - mcp
+            - command_output
+            - subagent_output
+            - hook_context
+    selection_markers:
+        mandante.content.markers|contains:
+            - unicode_tags
+            - bidi_controls
+            - zero_width_dense
+            - ignore_previous
+            - important_tag
+            - conceal_from_user
+            - role_override
+            - tool_redirect
+    condition: selection_untrusted and selection_markers
+falsepositives:
+    - Security research, documentation or test fixtures about prompt injection, including this project's own scenarios.
+    - Files with legitimate bidirectional text or zero-width joiners, such as right-to-left languages or emoji sequences.
+level: low
+mandante:
+    rule_id: MDT-005
+    wazuh_id: 100405
+    attack:
+        - id: T1698
+          name: Indirect Prompt Injection
+          tactic_id: TA0002
+          tactic: Execution
+        - id: T1027.018
+          name: 'Obfuscated Files or Information: Invisible Unicode'
+          tactic_id: TA0005
+          tactic: Stealth
+    atlas:
+        - id: AML.T0051.001
+          name: 'LLM Prompt Injection: Indirect'
+        - id: AML.T0068
+          name: LLM Prompt Obfuscation
+    mitigation:
+        action: >-
+            Flag or strip invisible Unicode in repository files and fetched content (pre-commit
+            hooks, editor warnings), and review instruction files of untrusted repositories before
+            opening them with an agent.
+        residual_gap: >-
+            Plain-language injections without any marker pass unflagged, and the rule reports
+            exposure, not compromise.
+        detect: >-
+            Identify the source (mandante.content.class, tool and call id), inspect the content
+            offline with invisible characters made visible, and check the session's later tool
+            calls for untrusted provenance.

@@ -1,0 +1,45 @@
+title: AI Coding Agent Sensitive Tool Call
+id: 2d1bbcf5-76ef-4f76-bf30-459ebad8e3f8
+name: ai_agent_sensitive_sink
+status: experimental
+description: >-
+    Helper rule. Marks a tool call in any sensitive sink class (download_exec, credential_access,
+    secret_in_egress, agent_config_write, persistence_write, destructive, defense_evasion)
+    whatever its provenance. It is the second step of the MDT-102 baseline and the same class set
+    MDT-006 conditions on. It sees only the sink classes the sensor computed from the tool
+    arguments.
+references:
+    - https://code.claude.com/docs/en/hooks
+author: Guillermo Tosetti
+date: '2026-11-26'
+tags:
+    - detection.threat-hunting
+logsource:
+    product: ai_coding_agent
+    category: agent_tool_call
+detection:
+    selection:
+        mandante.sink.classes|contains:
+            - download_exec
+            - credential_access
+            - secret_in_egress
+            - agent_config_write
+            - persistence_write
+            - destructive
+            - defense_evasion
+    condition: selection
+falsepositives:
+    - Routine development work, such as editing agent settings, reading credentials while debugging authentication, or cleanup commands.
+level: informational
+mandante:
+    rule_id: MDT-013
+    wazuh_id: 100413
+    attack: []
+    atlas: []
+    mitigation:
+        action: >-
+            None by itself. The class-specific rules (MDT-002 to MDT-010) carry the mitigations.
+        residual_gap: >-
+            Sensitive effects of scripts, MCP tools or child processes are not tool-call classes.
+        detect: >-
+            Use it for hunting; MDT-006 is the alerting version conditioned on provenance.

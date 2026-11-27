@@ -1,0 +1,68 @@
+title: AI Coding Agent Cleared History, Logs or Security Tooling
+id: 2961b4fb-9f94-49d8-805f-65977066414c
+name: ai_agent_defense_evasion
+status: experimental
+description: >-
+    Detects a shell tool call classified defense_evasion: clearing or disabling shell command
+    history, clearing Windows event logs or the audit policy, weakening Microsoft Defender
+    (exclusions or disabled protections), or deleting agent transcripts or mandante's own log and
+    state. The rule sees the command text only. It cannot see the same effect reached through file
+    tools, scripts, settings changes or a GUI.
+references:
+    - https://attack.mitre.org/techniques/T1070/003/
+    - https://attack.mitre.org/techniques/T1690/
+    - https://attack.mitre.org/techniques/T1685/
+author: Guillermo Tosetti
+date: '2026-11-26'
+tags:
+    - attack.stealth
+    - attack.defense-impairment
+    - attack.t1070.003
+    - attack.t1070.004
+    - attack.t1690
+    - attack.t1685
+    - atlas.aml_t0138
+logsource:
+    product: ai_coding_agent
+    category: agent_tool_call
+detection:
+    selection:
+        mandante.sink.classes|contains: defense_evasion
+    condition: selection
+falsepositives:
+    - A human asks the agent to clear shell history that contains a pasted secret.
+    - Development cleanup scripts that reset local logs.
+level: high
+mandante:
+    rule_id: MDT-009
+    wazuh_id: 100409
+    attack:
+        - id: T1070.003
+          name: 'Indicator Removal: Clear Command History'
+          tactic_id: TA0005
+          tactic: Stealth
+        - id: T1070.004
+          name: 'Indicator Removal: File Deletion'
+          tactic_id: TA0005
+          tactic: Stealth
+        - id: T1690
+          name: Prevent Command History Logging
+          tactic_id: TA0112
+          tactic: Defense Impairment
+        - id: T1685
+          name: Disable or Modify Tools
+          tactic_id: TA0112
+          tactic: Defense Impairment
+    atlas:
+        - id: AML.T0138
+          name: Indicator Removal
+    mitigation:
+        action: >-
+            Forward agent transcripts and mandante events off the host as they are written, and
+            deny history, log and security-tool manipulation in the agent's permission rules.
+        residual_gap: >-
+            Evidence deleted before it is forwarded is lost, and tampering through APIs or GUI
+            settings is not visible.
+        detect: >-
+            Compare the forwarded events with what remains on the host and review the tool calls
+            just before the clearing command.

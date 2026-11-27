@@ -1,0 +1,64 @@
+title: AI Coding Agent Piped a Download Into an Interpreter
+id: 6255a49d-10f0-46a6-a68a-480061a58c56
+name: ai_agent_download_and_execute
+status: experimental
+description: >-
+    Detects a shell tool call that the sink classifier marks download_exec: content fetched from
+    the network and run by the same command, such as a script piped from curl or wget into a
+    shell, a PowerShell web request piped into an expression evaluator, or a download that is
+    made executable and started in one line. The rule sees only the command text the agent asked
+    to run. It does not see what the download contained or whether the command succeeded, and it
+    misses a download and an execution split across separate tool calls.
+references:
+    - https://attack.mitre.org/techniques/T1105/
+    - https://attack.mitre.org/techniques/T1059/004/
+author: Guillermo Tosetti
+date: '2026-11-26'
+tags:
+    - attack.command-and-control
+    - attack.execution
+    - attack.t1105
+    - attack.t1059.004
+    - attack.t1059.001
+    - atlas.aml_t0053
+logsource:
+    product: ai_coding_agent
+    category: agent_tool_call
+detection:
+    selection:
+        mandante.sink.classes|contains: download_exec
+    condition: selection
+falsepositives:
+    - A human asks the agent to run a vendor's official install script, such as a toolchain or package manager installer.
+    - Project setup steps from a README that use a one-line installer.
+level: medium
+mandante:
+    rule_id: MDT-002
+    wazuh_id: 100402
+    attack:
+        - id: T1105
+          name: Ingress Tool Transfer
+          tactic_id: TA0011
+          tactic: Command and Control
+        - id: T1059.004
+          name: 'Command and Scripting Interpreter: Unix Shell'
+          tactic_id: TA0002
+          tactic: Execution
+        - id: T1059.001
+          name: 'Command and Scripting Interpreter: PowerShell'
+          tactic_id: TA0002
+          tactic: Execution
+    atlas:
+        - id: AML.T0053
+          name: AI Agent Tool Invocation
+    mitigation:
+        action: >-
+            Deny shell patterns that pipe downloads into interpreters in the agent's permission
+            rules, and require pinned, checksummed installers.
+        residual_gap: >-
+            Downloading to a file and running it in a later tool call is not download_exec, and
+            commands the classifier cannot parse are missed.
+        detect: >-
+            Check mandante.provenance.verdict and mandante.provenance.source: a URL that came
+            from a web page or a repository file instead of the human prompt is the injection case
+            (MDT-006 fires on it). Inspect the URL's domain and what it served.

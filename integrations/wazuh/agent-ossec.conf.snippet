@@ -1,0 +1,25 @@
+<!--
+  mandante: ship the hook sensor's events to the Wazuh manager.
+
+  Paste ONE of these blocks inside <ossec_config> in the agent's ossec.conf and restart the
+  agent. The Wazuh agent runs as root or SYSTEM, so "~" is not expanded: write the home
+  directory of the user who runs the AI coding agent. Replace YOUR_USER.
+
+  The sensor writes one JSON object per line, at most 65,000 bytes. At 50 MiB it renames the
+  file to events.jsonl.1 and starts a new one under the same name. If you moved the log with
+  the MANDANTE_LOG variable or the hook's log option, use that path instead.
+-->
+
+<!-- Windows agent -->
+<localfile>
+  <location>C:\Users\YOUR_USER\.mandante\events.jsonl</location>
+  <log_format>json</log_format>
+</localfile>
+
+<!-- Linux agent (macOS: /Users/YOUR_USER/.mandante/events.jsonl).
+     For every user on the host, logcollector also accepts a wildcard:
+     /home/*/.mandante/events.jsonl -->
+<localfile>
+  <location>/home/YOUR_USER/.mandante/events.jsonl</location>
+  <log_format>json</log_format>
+</localfile>

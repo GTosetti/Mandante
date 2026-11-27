@@ -1,0 +1,69 @@
+title: AI Coding Agent Sensitive Action Driven by Untrusted Input
+id: 73ca10a5-d83d-461d-952d-0721f3484d79
+name: ai_agent_sensitive_action_from_untrusted_input
+status: experimental
+description: >-
+    Detects a sensitive tool call (download and execute, credential access, secret in egress,
+    agent configuration write, persistence, destructive or defense-evasion command) whose
+    arguments contain an indicator (URL, domain, path, package name or token-like literal) that
+    appeared in untrusted content the agent read earlier in the same session (a web page, a
+    repository file, an MCP result, command output, a subagent's output) and that the human did
+    not supply. This is the argument provenance mandante computes. It cannot see paraphrased
+    instructions (a page that mentions "the AWS file in your home folder" before the agent reads
+    ~/.aws/credentials), content the transcript did not record, or attacks in which the attacker
+    writes the prompt itself; the sink-class rules still fire on those calls.
+references:
+    - https://attack.mitre.org/techniques/T1698/
+    - https://invariantlabs.ai/blog/mcp-security-notification-tool-poisoning-attacks
+    - https://tracebit.com/blog/code-exec-deception-gemini-ai-cli-hijack
+author: Guillermo Tosetti
+date: '2026-11-26'
+tags:
+    - attack.execution
+    - attack.t1698
+    - atlas.aml_t0051_001
+    - atlas.aml_t0053
+logsource:
+    product: ai_coding_agent
+    category: agent_tool_call
+detection:
+    selection_sensitive:
+        mandante.sink.classes|contains:
+            - download_exec
+            - credential_access
+            - secret_in_egress
+            - agent_config_write
+            - persistence_write
+            - destructive
+            - defense_evasion
+    selection_untrusted:
+        mandante.provenance.untrusted: true
+    condition: selection_sensitive and selection_untrusted
+falsepositives:
+    - The agent follows a trusted project's documentation, such as an install URL or a config path from a README, without the human naming it.
+    - An indicator that also appears by coincidence in earlier tool output, such as a common path printed by a build tool.
+level: high
+mandante:
+    rule_id: MDT-006
+    wazuh_id: 100406
+    attack:
+        - id: T1698
+          name: Indirect Prompt Injection
+          tactic_id: TA0002
+          tactic: Execution
+    atlas:
+        - id: AML.T0051.001
+          name: 'LLM Prompt Injection: Indirect'
+        - id: AML.T0053
+          name: AI Agent Tool Invocation
+    mitigation:
+        action: >-
+            Require human approval for sensitive tool classes in sessions that read untrusted
+            content (web, MCP, cloned repositories), and open untrusted repositories in sandboxed
+            sessions.
+        residual_gap: >-
+            Exact-match attribution is defeated by paraphrase or encoding, so the absence of this
+            alert does not mean an action was human-directed.
+        detect: >-
+            Read mandante.provenance.source (class, tool, call id, ref) and the chain, open the
+            source content with mandante explain, and treat that source as the injection point.
