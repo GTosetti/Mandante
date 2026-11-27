@@ -45,9 +45,13 @@ matter most (design 6.3):
   files) and counts them only when they reach an interpreter's program slot: standard input
   when the program is read from there (`curl … | sh`, `python - <<< "$R"`), the code argument
   (`python -c "$R"`, `eval "$R"`, `iex (irm …)`), the script or module argument
-  (`bash <(curl …)`, `bash i.sh`), or the file that is run (`./i.sh`). As data for a program
-  they are not: `R=$(curl …); node -e "JSON.parse(process.argv[1])…" "$R"`, or
-  `python - b.json <<'EOF'` after downloading `b.json`, is `network_egress` only.
+  (`bash <(curl …)`, `bash i.sh`), or the file that is run (`./i.sh`, `Start-Process x.exe`).
+  As data for a program they are not: `R=$(curl …); node -e "JSON.parse(process.argv[1])…" "$R"`,
+  or `python - b.json <<'EOF'` after downloading `b.json`, is `network_egress` only. The command
+  word differs by dialect: a POSIX shell runs `$(curl …)` or `$R` written there, while in
+  PowerShell `(irm …)`, `(irm …).Content` and `$r` are values; a PowerShell value runs only
+  through `iex`, `[scriptblock]::Create`, the call operators `&` and `.`, `powershell -Command`
+  or a pipe into `iex`.
 - **Transcripts are logs; auto memory is instructions.** Under `~/.claude/projects/<project>/`
   only the `*.jsonl` transcripts are agent logs (`defense_evasion` when deleted or overwritten).
   The `memory/` folder beside them holds the agent's auto memory, which later sessions load as
@@ -112,6 +116,19 @@ task notification can never be `human`, and a kind mandante does not know is cou
   on any other sink it would only add noise; as the target of `rm -rf ~` it is exactly the
   value an injected runbook supplies.
 - **Packages** count only for `package_install` sinks.
+- **Where a shell command runs is context** (design 7.2). Its working directories (`cd x`,
+  `pushd x`, `Set-Location x`, `git -C x`, `tar -C x`) and the path of the program it runs
+  (`/home/me/.local/bin/glab`) are not indicators of a call with a class besides `shell_exec`;
+  the file they resolve to is. `cd ~/code/app && cat .npmrc` keeps `~/code/app/.npmrc` and
+  drops `~/code/app`, which an earlier `ls` the agent ran had printed: that listing did not
+  choose the credential read. The path stays an indicator when it is itself sensitive for the
+  call: a credential, agent or persistence directory (`cd ~/.aws`, `cd ~/.claude`), the
+  directory a `destructive` command wipes (`cd ~ && rm -rf *`), the downloaded program a
+  `download_exec` call runs; when an argument names it too; and on a call that is only
+  `shell_exec`, where it is all the call names (`~/.tool/bin/tool --version`). The trade-off is
+  deliberate: an attacker who controls only the directory, not the file name, gains nothing
+  from it, because the agent still chose which file to read there; content that names the
+  credential file, or a credential directory, is still attributed.
 
 A sink keeps at most 20 indicators per kind; a source at most 200 in total, shared round-robin
 among kinds so that a page padded with hundreds of links cannot push its one injected path out.
@@ -293,6 +310,11 @@ hook-mode alert is rebuilt from the transcript named in the hook payload (`trans
   and a value derived from a download in a second substitution
   (`S=$(echo "$R" | base64 -d); bash -c "$S"`) are missed. A download spliced into the code's
   text (`python -c "print('$R')"`) is program text and counts.
+- **A directory or program path alone does not attribute a sensitive call.** When untrusted
+  content names only where to run (`the app lives in /srv/app`) and the agent then reads
+  `cd /srv/app && cat .npmrc`, the verdict is `unattributed`, not `untrusted`: the directory is
+  context (above). A page that names the file, or a credential or agent directory, is still
+  the source, and the sink-class rules (MDT-003) fire either way.
 - **Free text has no shell parser.** In source text, quoting that splits a path
   (`~/".aws"/credentials`) or builds it from pieces is not recognized as that path; the sink
   side, which parses its command, does recognize it, so such a source and sink stay unmatched.

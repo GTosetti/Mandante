@@ -11,7 +11,7 @@ import fnmatch
 import functools
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from mandante import catalog, indicators, model, shell
@@ -203,7 +203,7 @@ def _shell_call(
 ) -> tuple[set[str], dict[str, list[str]]]:
     command = _text(args.get("command"))[: shell.MAX_CHARS]
     dialect = shell.POWERSHELL if tool_name == "PowerShell" else shell.POSIX
-    facts = _Facts(classes={"shell_exec"}, packages=[], paths=[], urls=[])
+    facts = _Facts(classes={"shell_exec"}, packages=[], paths=[], urls=[], context=[])
     _analyze(command, dialect, ctx, facts, depth=0, roots=())
     if "network_egress" in facts.classes and _contains_secret(command):
         facts.classes.add("secret_in_egress")
@@ -213,8 +213,9 @@ def _shell_call(
     # text of cp "$HOME"/.aws/credentials holds no such path, and "/home/me/my dir/x" would
     # be cut at the space. Raw-text paths stay as well (verbatim copies of odd spellings).
     parsed = list(dict.fromkeys(facts.paths))
-    raw = [path for path in lists["paths"] if not _cut_short(path, parsed)]
-    lists["paths"] = _merge(parsed, raw)
+    raw = [path for path in lists["paths"] if not _cut_short(path, [*parsed, *facts.context])]
+    context = _context_only(facts, parsed)
+    lists["paths"] = [path for path in _merge(parsed, raw) if path.lower() not in context]
     lists["urls"] = _merge(lists["urls"], facts.urls)
     hosts = [host for url in facts.urls if (host := indicators.url_host(url)) is not None]
     lists["ips"] = _merge(lists["ips"], [host for host in hosts if indicators.is_ipv4(host)])
@@ -230,12 +231,47 @@ def _cut_short(path: str, parsed: Sequence[str]) -> bool:
     return any(other.lower().startswith(lowered + " ") for other in parsed)
 
 
+def _context_only(facts: _Facts, named: Sequence[str]) -> frozenset[str]:
+    """Context paths to leave out of the indicators, lowercased (design 7.2).
+
+    A working directory (``cd x``, ``git -C x``) or the path of the program that runs
+    (``/home/me/.local/bin/glab``) says where a command runs, not what it touches: what makes
+    ``cd ~/code/app && cat .npmrc`` sensitive is ``~/code/app/.npmrc``, which stays. Such a path
+    still counts when an argument of the command names it too, when it is itself sensitive for
+    the call (``_sensitive_context``), and on a call with no class besides shell_exec, where it
+    is all the call names (``~/.tool/bin/tool --version``).
+    """
+    if facts.classes <= {"shell_exec"}:
+        return frozenset()
+    named_paths = {path.lower() for path in named}
+    return frozenset(
+        path.lower()
+        for path in facts.context
+        if path.lower() not in named_paths and not _sensitive_context(path, facts.classes)
+    )
+
+
+def _sensitive_context(path: str, classes: set[str]) -> bool:
+    """A working directory or program path that is itself what makes the call sensitive.
+
+    A credential, agent or persistence location, as a directory or for what it holds
+    (``cd ~/.aws``, ``cd ~/.claude``), the directory a destructive command wipes
+    (``cd ~ && rm -rf *``), or the program a download_exec call runs (``/tmp/x`` after
+    ``curl -o /tmp/x``).
+    """
+    if classes & {"destructive", "download_exec"}:
+        return True
+    held = indicators.path_categories(path, as_directory=True) | indicators.held_categories(path)
+    return bool(held)
+
+
 @dataclass
 class _Facts:
     classes: set[str]
     packages: list[str]
     paths: list[str]  # absolute or home-relative path words, normalized (indicators)
     urls: list[str]  # scheme-less client URLs (indicators)
+    context: list[str]  # working directories and program paths, normalized (_context_only)
 
 
 def _analyze(
@@ -271,7 +307,7 @@ def _analyze(
         _classify_call(call, ctx, facts, data, seen)
         if call.name in data.directory_changers and len(seen) < MAX_DIRECTORY_CHANGES:
             seen.extend(_changed_directories(call, ctx, seen))
-    _flows(commands, calls, programs, downloads, facts, data)
+    _flows(commands, calls, programs, downloads, facts, data, dialect=dialect)
     return any(downloads)
 
 
@@ -329,7 +365,11 @@ def _classify_call(
     for target in removed:
         for path in _candidates(target, ctx, roots):
             classes |= _removal_classes(path)
-    facts.paths.extend(_path_indicators(words, ctx, roots))  # literal words, not cp dest/base
+    # Indicators are the literal words (not cp dest/base), minus where the command runs.
+    context = _context_arguments(call, data)
+    named = [*_path_words(call, skip=context), *_revision_paths(call)]
+    facts.paths.extend(_path_indicators(named, ctx, roots))
+    facts.context.extend(_context_paths(call, context, ctx))
     facts.urls.extend(indicators.client_target_urls([call.command]))
     for rule in data.rules:
         if rule.matches(call):
@@ -347,14 +387,18 @@ def _flows(
     downloads: Sequence[bool],
     facts: _Facts,
     data: _Data,
+    *,
+    dialect: str,
 ) -> None:
     """Classes that come from data moving between commands: pipes, substitutions, variables.
 
     ``download_exec`` means that downloaded bytes become a program: they reach the program
-    slot of an interpreter (``_Program``), or they are saved to a file that is then run. A
-    download that reaches only a data slot (an argument after inline code or after a ``-``
-    program, a file the program opens, standard input of a program that came from elsewhere)
-    is data being processed, not execution: ``R=$(curl ...); node -e CODE "$R"`` is not one.
+    slot of an interpreter (``_Program``), they are run as the command itself
+    (``_runs_as_command``), or they are saved to a file that is then run. A download that
+    reaches only a data slot (an argument after inline code or after a ``-`` program, a file
+    the program opens, standard input of a program that came from elsewhere, a PowerShell
+    value) is data being processed, not execution: ``R=$(curl ...); node -e CODE "$R"`` and
+    ``(irm ...).token`` are not one.
     """
     children: dict[int, list[int]] = defaultdict(list)
     for command in commands:
@@ -366,28 +410,31 @@ def _flows(
     for index in reversed(range(len(commands))):
         provides[index] = provides[index] or any(provides[c] for c in children[index])
         dumps[index] = dumps[index] or any(dumps[c] for c in children[index])
+    tainted_before, mentions = _downloaded_variables(commands, calls, provides)
+    # values: the command's output may carry downloaded bytes, from a downloader or a variable
+    # anywhere in its subtree ([scriptblock]::Create($s) after $s = irm ...).
+    values = list(provides)
+    for index in reversed(range(len(commands))):
+        values[index] = values[index] or mentions[index] or any(values[c] for c in children[index])
 
     classes = facts.classes
-    tainted: set[str] = set()
-    feeds = list(provides)
+    feeds = list(values)
     saved: set[str] = set()
     carries = _carries_download(commands, provides)
     for command, call, program in zip(commands, calls, programs, strict=True):
         index = command.index
+        tainted = tainted_before[index]
+        nested = [commands[c] for c in children[index]]
         reads_saved = bool(saved & {shell.command_name(arg) for arg in call.args})
-        if reads_saved or _references(call.args, tainted):
-            feeds[index] = True  # its output carries the download: cat i.sh | sh, echo "$s" | sh
-        if program is not None and _runs_download(
-            call, program, [commands[c] for c in children[index]], provides, tainted
-        ):
+        if reads_saved:
+            feeds[index] = True  # its output carries the download: cat i.sh | sh
+        if program is not None and _runs_download(call, program, nested, values, tainted):
             classes.add("download_exec")
-        if provides[index] and _assigns_output(command, call):
-            tainted.update(assignment.split("=", 1)[0].lower() for assignment in call.assignments)
-        if command.in_name and provides[index]:
-            classes.add("download_exec")  # $(curl ...) as the command itself
+        if _runs_as_command(call, nested, values, tainted, dialect):
+            classes.add("download_exec")
         if _is_network(call, data) and any(dumps[c] for c in children[index]):
             classes.add("credential_access")  # curl -d "$(env)" ...
-        if saved & _run_targets(call, program):
+        if saved & _run_targets(call, program, data):
             classes.add("download_exec")  # curl -o x ...; chmod +x x; ./x
         saved.update(_download_outputs(call, data))
         if carries[index] or feeds[index]:
@@ -411,6 +458,53 @@ def _flows(
                 classes.add("download_exec")  # curl ... | sh, irm ... | iex
             if _is_network(calls[index], data) and any(dumps[i] for i in earlier):
                 classes.add("credential_access")  # env | curl -d @- ...
+
+
+def _downloaded_variables(
+    commands: Sequence[shell.Command],
+    calls: Sequence[shell.Invocation],
+    provides: Sequence[bool],
+) -> tuple[list[frozenset[str]], list[bool]]:
+    """The variables holding a download before each command, and the commands that expand one.
+
+    ``R=$(curl ...)`` and PowerShell's ``$r = irm ...`` assign a download. A command sees only
+    the variables assigned before it; a mention anywhere in its words counts (``$s``,
+    ``"$R"``, ``-Body $r``), so ``echo "$R" | sh`` feeds the download on.
+    """
+    before: list[frozenset[str]] = []
+    mentions: list[bool] = []
+    tainted: frozenset[str] = frozenset()
+    for command, call in zip(commands, calls, strict=True):
+        before.append(tainted)
+        mentions.append(_references(command.words, tainted))
+        if provides[command.index] and _assigns_output(command, call):
+            names = {assignment.split("=", 1)[0].lower() for assignment in call.assignments}
+            tainted = tainted | names
+    return before, mentions
+
+
+def _runs_as_command(
+    call: shell.Invocation,
+    nested: Iterable[shell.Command],
+    values: Sequence[bool],
+    tainted: frozenset[str],
+    dialect: str,
+) -> bool:
+    """Whether downloaded bytes are run as the command itself.
+
+    A POSIX shell runs a substitution or variable in the command word: ``$(curl ...)``,
+    ``sudo $(curl ...)``, ``R=$(curl ...); $R``. In PowerShell the same spellings are values
+    (``(irm ...)``, ``(irm ...).Content -match x``, ``$r``), and only the call operator runs
+    one: ``& (irm ...)``, ``& $s``, ``& ([scriptblock]::Create(...))``.
+    """
+    position = call.position
+    if position is None:
+        return False
+    if dialect == shell.POWERSHELL and "&" not in call.command.words[:position]:
+        return False
+    if _references([call.word], tainted):
+        return True
+    return any(values[child.index] and child.argument == position for child in nested)
 
 
 def _carries_download(commands: Sequence[shell.Command], provides: Sequence[bool]) -> list[bool]:
@@ -440,6 +534,7 @@ class _Program:
     code: tuple[int, ...] = ()  # indexes into args of program text: -c CODE, -Command ..., eval
     files: tuple[int, ...] = ()  # indexes into args naming the program: x.sh, -m pkg, -r x.js
     stdin: bool = False  # the program is read from standard input: curl ... | sh, python -
+    attached: bool = False  # a group written onto the name is program text: iex(irm x)
 
     @property
     def slots(self) -> tuple[int, ...]:
@@ -449,10 +544,13 @@ class _Program:
 def _program(call: shell.Invocation, data: _Data) -> _Program | None:
     """Where ``call`` takes its program from, or None when it runs no interpreter."""
     name, args = call.name, call.args
+    if "::" in name:
+        name = name.partition(".")[0]  # [scriptblock]::Create(...).Invoke() is the method call
     if name not in data.interpreters:
         return None
     if name in data.evaluators:
-        return _Program(code=tuple(range(len(args))), stdin=not args)  # eval "$s", irm x | iex
+        # eval "$s", irm x | iex, and the method form [scriptblock]::Create((irm x))
+        return _Program(code=tuple(range(len(args))), stdin=not args, attached=True)
     if name in data.sourcers:
         first = next((i for i, arg in enumerate(args) if not arg.startswith("-")), None)
         if first is None:
@@ -598,27 +696,30 @@ def _runs_download(
     call: shell.Invocation,
     program: _Program,
     nested: Iterable[shell.Command],
-    provides: Sequence[bool],
-    tainted: set[str],
+    values: Sequence[bool],
+    tainted: Collection[str],
 ) -> bool:
     """Whether downloaded bytes held in memory reach the program of ``call`` (not its data).
 
     They arrive in a variable (``python -c "$R"``, ``eval "$R"``, ``iex $s``), in a nested
-    command's output (``python -c "$(curl ...)"``, ``bash <(curl ...)``, ``iex (irm ...)``), or
-    on standard input from a here-string or ``<`` (``python - <<< "$R"``,
-    ``bash < <(curl ...)``). A here-document counts as expanding its variables even when a
-    quoted delimiter would stop that (the parser keeps no quoting). Pipes are followed in
-    ``_flows``, saved files in ``_run_targets``.
+    command's output (``python -c "$(curl ...)"``, ``bash <(curl ...)``, ``iex (irm ...)``,
+    ``[scriptblock]::Create($s)``), or on standard input from a here-string or ``<``
+    (``python - <<< "$R"``, ``bash < <(curl ...)``). A here-document counts as expanding its
+    variables even when a quoted delimiter would stop that (the parser keeps no quoting).
+    Pipes are followed in ``_flows``, saved files in ``_run_targets``.
     """
     if _references([call.args[i] for i in program.slots], tainted):
         return True
     stdin_text = call.command.stdin_text
     if program.stdin and stdin_text and _references([stdin_text], tainted):
         return True
-    slots = frozenset(program.slots)  # one lookup per nested command, however many arguments
-    first = len(call.command.words) - len(call.args)  # index of args[0] in the words
+    if call.position is None:
+        return False
+    first = call.position + 1  # index of args[0] in the words
+    # One lookup per nested command, however many arguments; -1 is the name itself.
+    slots = frozenset(program.slots) | ({-1} if program.attached else frozenset())
     for child in nested:
-        if not provides[child.index]:
+        if not values[child.index]:
             continue
         if child.in_stdin and program.stdin:
             return True
@@ -671,7 +772,7 @@ def _assigns_output(command: shell.Command, call: shell.Invocation) -> bool:
     return bool(call.assignments) and (call.name == "" or command.words[1:2] == ("=",))
 
 
-def _references(words: Iterable[str], variables: set[str]) -> bool:
+def _references(words: Iterable[str], variables: Collection[str]) -> bool:
     """Whether any of ``words`` expands one of ``variables`` (``$r``, ``${r}``; lowercase)."""
     if not variables:
         return False
@@ -708,16 +809,21 @@ def _download_outputs(call: shell.Invocation, data: _Data) -> set[str]:
     return outputs
 
 
-def _run_targets(call: shell.Invocation, program: _Program | None) -> set[str]:
+def _run_targets(call: shell.Invocation, program: _Program | None, data: _Data) -> set[str]:
     """Comparable names of the files a command runs as a program.
 
-    The command itself (``./x``, ``& .\\x.ps1``), an interpreter's program slots (``sh x.sh``,
-    ``node -r ./x.js app.js``, ``bash -c ./x.sh``) and, for a program read from standard
-    input, a ``<`` redirection (``bash < x.sh``). Files the program only reads are not run:
-    ``python - data.json``, ``python -c CODE data.json``, ``python x.py data.json``.
+    The command itself when it names a file (``./x``, ``& .\\x.ps1``) or a launcher starts it
+    (``Start-Process x.exe`` looks in the current directory; a bare ``x`` in a shell searches
+    PATH instead), an interpreter's program slots (``sh x.sh``, ``node -r ./x.js app.js``,
+    ``bash -c ./x.sh``) and, for a program read from standard input, a ``<`` redirection
+    (``bash < x.sh``). Files the program only reads are not run: ``python - data.json``,
+    ``python -c CODE data.json``, ``python x.py data.json``.
     """
     targets: set[str] = set()
-    if "/" in call.word or "\\" in call.word:
+    launched = call.position is not None and any(
+        shell.command_name(word) in data.launchers for word in call.command.words[: call.position]
+    )
+    if launched or "/" in call.word or "\\" in call.word:
         targets.add(call.name)
     if program is not None:
         targets.update(shell.command_name(call.args[i]) for i in program.slots)
@@ -727,17 +833,42 @@ def _run_targets(call: shell.Invocation, program: _Program | None) -> set[str]:
     return targets
 
 
-def _path_words(call: shell.Invocation) -> Iterable[str]:
-    """Words that may name a file: arguments, option values and redirection targets."""
-    words = [*call.args, *(target for _, target in call.command.redirects)]
-    for word in words:
-        if "://" in word:
-            continue
-        value = word.rpartition("=")[2] if "=" in word else word
-        attached = _attached_value(value)
-        value = (attached if attached is not None else value).removeprefix("@")
-        if value and not value.startswith("-"):
+def _path_words(call: shell.Invocation, *, skip: Collection[int] = ()) -> Iterable[str]:
+    """Words that may name a file: arguments (but those at ``skip``), option values, redirects."""
+    args = [arg for i, arg in enumerate(call.args) if i not in skip]
+    for word in [*args, *(target for _, target in call.command.redirects)]:
+        value = _path_value(word)
+        if value is not None:
             yield value
+
+
+def _path_value(word: str) -> str | None:
+    """The file a word may name: itself, an ``=`` value or an attached option value."""
+    if "://" in word:
+        return None
+    value = word.rpartition("=")[2] if "=" in word else word
+    attached = _attached_value(value)
+    value = (attached if attached is not None else value).removeprefix("@")
+    return value if value and not value.startswith("-") else None
+
+
+def _context_arguments(call: shell.Invocation, data: _Data) -> frozenset[int]:
+    """Indexes of the arguments that only set the working directory: cd x, git -C x."""
+    if call.name in data.directory_changers:
+        return frozenset(range(len(call.args)))
+    options = data.directory_options.get(call.name, ())
+    return frozenset(
+        found[0]
+        for i in range(len(call.args))
+        if (found := _option_at(call.args, i, options)) is not None
+    )
+
+
+def _context_paths(call: shell.Invocation, context: Collection[int], ctx: _Context) -> list[str]:
+    """Normalized working directories and program path of ``call``, when they are absolute."""
+    words = [call.args[i] for i in sorted(context)]
+    values = [value for word in words if (value := _path_value(word)) is not None]
+    return [ctx.resolve(word) for word in [*values, call.word] if _is_absolute(word.strip())]
 
 
 def _attached_value(word: str) -> str | None:
@@ -1033,6 +1164,7 @@ def _alternatives(text: str) -> tuple[str, ...]:
 @dataclass(frozen=True)
 class _Data:
     wrappers: frozenset[str]
+    launchers: frozenset[str]
     interpreters: frozenset[str]
     stdin_arguments: frozenset[str]
     evaluators: frozenset[str]
@@ -1100,6 +1232,7 @@ def _data() -> _Data:
     )
     return _Data(
         wrappers=frozenset(commands["wrappers"]),
+        launchers=frozenset(commands["launchers"]),
         interpreters=names("commands.interpreters", "names"),
         stdin_arguments=frozenset(data.section("commands.interpreters")["stdin_arguments"]),
         evaluators=names("commands.interpreters", "evaluators"),

@@ -12,6 +12,9 @@ wrappers = [
     "sudo", "doas", "env", "nohup", "time", "command", "builtin", "exec", "nice", "ionice",
     "stdbuf", "timeout", "call", "&", "start", "start-process", "saps",
 ]
+# Wrappers that start a file by name and look in the current directory too, so a saved
+# download runs without a path (Start-Process x.exe). A bare x in a shell searches PATH.
+launchers = ["start", "start-process", "saps"]
 
 [commands.shells]
 # Shells whose -c / -Command / /c argument is itself a script, parsed again (bounded depth).

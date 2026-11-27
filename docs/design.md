@@ -304,7 +304,8 @@ downloaded bytes reach an interpreter's *program slot*: standard input when the 
 reads its program from there (`sh`, `bash -s`, `python -`, `iex` with no argument,
 `pwsh -Command -`), the code argument (`-c`, `-e`, `-Command`, `/c`, every argument of `eval`
 and `iex`), the script or module argument (`bash x.sh`, `python -m x`, `node -r x.js app.js`,
-`source x`), or the file that is executed (`./x`). A download that reaches only a *data slot*
+`source x`), or the file that is executed (`./x`, or `Start-Process x.exe`, which looks in the
+current directory). A download that reaches only a *data slot*
 is data being processed, not execution: an argument after inline code
 (`R=$(curl …); node -e CODE "$R"`), an argument after a `-` or here-document program
 (`python - data.json <<'EOF'`), standard input of a program that came from elsewhere
@@ -312,6 +313,14 @@ is data being processed, not execution: an argument after inline code
 interpreter (`[commands.interpreters]`); following them stays within one command and linear in
 its length. Text the classifier cannot read stays out of reach: inline code that itself runs
 the data it was given (`exec(sys.stdin.read())`) is not `download_exec`.
+
+The command word is a program slot of the shell itself, and there the dialects differ. A POSIX
+shell runs a substitution or variable written there: `$(curl …)`, `sudo $(curl …)`,
+`R=$(curl …); $R`. In PowerShell the same spellings are values, even at statement position or
+followed by a member: `(irm …)`, `$(irm …)`, `(irm …).Content -match x`, `$r`. A PowerShell
+value runs only through `iex`/`Invoke-Expression`, `[scriptblock]::Create(…)` (also in its
+method form `[scriptblock]::Create(…).Invoke()`), the call operators `&` and `.`
+(`& (irm …)`, `& $s`), `powershell -Command`, or a pipe into `iex`.
 
 **Transcripts are logs; auto memory is instructions.** Claude Code keeps session transcripts
 (`<project>/<session>.jsonl`, `<project>/<session>/subagents/agent-*.jsonl`) and its auto
@@ -347,7 +356,8 @@ network client such as `curl` or `irm`, compared as `http://host/path` on both s
 such as `.py`, `.json`, `.md`), `ips` (IPv4 dotted, not version strings), `paths` (absolute,
 `~`-relative, also inside Markdown emphasis such as `**~/.aws/credentials**`; normalized; for
 shell sinks also the parser's unquoted path words, so `cp "$HOME"/.aws/credentials` yields
-`~/.aws/credentials`), `packages` (names from install commands only), `literals` (quoted strings
+`~/.aws/credentials`; a shell sink's working directories and program path are context, not
+indicators, §7.2), `packages` (names from install commands only), `literals` (quoted strings
 or tokens ≥ 24 chars with Shannon entropy ≥ 3.5, e.g. tokens, base64 blobs; capped; events
 write them only as `sha256:` fingerprints, §12). Caps: ≤ 200 indicators per source, ≤ 20 per
 sink per type.
@@ -397,6 +407,22 @@ non-ubiquitous domain equality. Strength decides before class: a prompt that nam
 `hub.example/acme` does not direct `hub.example/mallory/i.sh` when a page spells that URL out.
 The outcome is decided over every matching source; only the evidence kept per indicator (for
 the chain) is capped at 10, chosen to explain the outcome.
+
+**Where a command runs is context, not evidence.** A shell sink's working directories (the
+target of `cd`, `pushd`, `Set-Location` and the other `directory_changers`, the value of
+`git -C`, `tar -C` and the other `directory_options`) and the path of the program it runs
+(argv[0], `/home/me/.local/bin/glab`) are not indicators of a call that has a class besides
+`shell_exec`. What makes `cd ~/code/app && cat .npmrc` sensitive is the resolved file
+`~/code/app/.npmrc`, which stays an indicator; the project directory only appeared in an
+earlier listing the agent made itself. Such a path still counts when it is itself sensitive for
+the call: a credential, agent or persistence location as a directory or for what it holds
+(`cd ~/.aws`, `cd ~/.claude`), the directory a `destructive` command wipes (`cd ~ && rm -rf *`),
+any context of a `download_exec` call (the downloaded program it runs); and when an argument
+of the same command names it too (`cd x && tar czf a.tgz x`). On a call with no class besides
+`shell_exec`, nothing depends on it, and the program path is all the call names
+(`~/.tool/bin/tool --version`), so it stays. The trade-off: an attacker who controls only the
+directory but not the file name gains nothing, since the agent still chose to read `.npmrc`
+there; one who names the credential file, or a credential directory, is still attributed.
 
 ### 7.3 Verdict per sink (`mandante.provenance.verdict`)
 - `untrusted` — at least one indicator is untrusted-derived **and** none is human-directed.
@@ -459,6 +485,10 @@ transcript (`transcript_path` is in every hook payload).
 - Free-text extraction does not undo every shell quoting: `~/".aws"/credentials` in a page is not
   a path (in a sink command it is, through the parser's words), and values built by
   concatenation, variables from earlier calls or encodings stay unattributed.
+- A working directory or program path that only untrusted content named does not make a
+  sensitive call untrusted (§7.2): after a page says "the app lives in /srv/app",
+  `cd /srv/app && cat .npmrc` is `unattributed`. Content that names the file, or a credential
+  or agent directory, is still the source.
 
 ## 8. Live hook sensor (`sources/hook.py`)
 

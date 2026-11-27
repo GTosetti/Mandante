@@ -70,6 +70,7 @@ class Invocation:
     args: tuple[str, ...]
     assignments: tuple[str, ...]  # NAME=value words, and "$x =" PowerShell assignments as "x="
     command: Command
+    position: int | None = None  # index of the command word in command.words; None: nothing runs
 
 
 def parse(text: str, dialect: str = POSIX) -> list[Command]:
@@ -116,7 +117,8 @@ def invocation(command: Command, wrappers: Collection[str]) -> Invocation:
             break
     if i >= len(words):
         return Invocation("", "", (), tuple(assignments), command)
-    return Invocation(command_name(words[i]), words[i], words[i + 1 :], tuple(assignments), command)
+    name = command_name(words[i])
+    return Invocation(name, words[i], words[i + 1 :], tuple(assignments), command, position=i)
 
 
 def _versioned(name: str, base: str) -> bool:
