@@ -1,0 +1,122 @@
+# Engine conformance rules: correlations over three base rules, grouped by session.
+title: Engine test - credential access
+id: d79f6726-cdab-49cb-8b0b-4f40a29bbd0f
+name: engine_corr_credential
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    selection:
+        mandante.sink.classes|contains: credential_access
+    condition: selection
+mandante: {rule_id: MDT-961, wazuh_id: 190961, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - network egress
+id: 8ff9b3ca-e7b5-40f7-ad07-57f9fab1dce0
+name: engine_corr_egress
+date: 2026-11-26
+level: informational
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    selection:
+        mandante.sink.classes|contains: network_egress
+    condition: selection
+mandante: {rule_id: MDT-962, wazuh_id: 190962, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - untrusted content
+id: fd92fbe3-479c-4a7c-be3e-0b9a82eb00d3
+name: engine_corr_untrusted
+date: 2026-11-26
+level: informational
+logsource: {product: ai_coding_agent, category: agent_content}
+detection:
+    selection:
+        mandante.content.class:
+            - web
+            - mcp
+            - workspace_file
+    condition: selection
+mandante: {rule_id: MDT-963, wazuh_id: 190963, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - credential access then egress
+id: ade25591-15db-44c3-9a73-27a77397c2c7
+name: mr_engine_credential_then_egress
+date: 2026-11-26
+level: high
+generate: true
+correlation:
+    type: temporal_ordered
+    rules:
+        - engine_corr_credential
+        - engine_corr_egress
+    group-by:
+        - gen_ai.conversation.id
+    timespan: 10m
+mandante: {rule_id: MDT-964, wazuh_id: 190964, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - egress burst
+id: 96a05703-2bfb-4e81-b04d-c4d72e8a5a98
+name: mr_engine_egress_burst
+date: 2026-11-26
+level: medium
+generate: true
+correlation:
+    type: event_count
+    rules:
+        - engine_corr_egress
+    group-by:
+        - gen_ai.conversation.id
+    timespan: 1m
+    condition:
+        gte: 3
+mandante: {rule_id: MDT-965, wazuh_id: 190965, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - untrusted content near credential access
+id: 0afcc867-4df0-4f1b-9840-98414751967e
+name: mr_engine_together
+date: 2026-11-26
+level: medium
+correlation:
+    type: temporal
+    rules:
+        - engine_corr_untrusted
+        - engine_corr_credential
+    group-by:
+        - gen_ai.conversation.id
+    timespan: 2m
+mandante: {rule_id: MDT-966, wazuh_id: 190966, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - three steps in order
+id: 6a43b544-0be9-4646-a9f9-e4b053230b22
+name: mr_engine_three_steps
+date: 2026-11-26
+level: high
+correlation:
+    type: temporal_ordered
+    rules:
+        - engine_corr_untrusted
+        - engine_corr_credential
+        - engine_corr_egress
+    group-by:
+        - gen_ai.conversation.id
+    timespan: 5m
+    condition:
+        gte: 3
+mandante: {rule_id: MDT-967, wazuh_id: 190967, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - rare credential access per tool
+id: 92638102-f095-462c-ba11-8bad5cbd5a89
+name: mr_engine_rare_per_tool
+date: 2026-11-26
+level: low
+correlation:
+    type: event_count
+    rules:
+        - engine_corr_credential
+    group-by:
+        - gen_ai.tool.name
+        - gen_ai.conversation.id
+    timespan: 30s
+    condition:
+        lt: 2
+mandante: {rule_id: MDT-968, wazuh_id: 190968, mitigation: {action: t, residual_gap: t, detect: t}}

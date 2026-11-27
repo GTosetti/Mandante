@@ -1,0 +1,131 @@
+# Engine conformance rules: numbers, booleans and regular expressions.
+title: Engine test - number equality
+id: 0573ec76-15a3-4ab1-98f5-e2408b034e57
+name: engine_number_equals
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_session}
+detection:
+    selection:
+        mandante.prompt.length: 42
+    condition: selection
+mandante: {rule_id: MDT-921, wazuh_id: 190921, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - quoted number is a string
+id: 7330f969-cfa2-4785-83c4-840a800da135
+name: engine_number_as_string
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_session}
+detection:
+    selection:
+        mandante.prompt.length: '42'
+    condition: selection
+mandante: {rule_id: MDT-922, wazuh_id: 190922, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - numeric comparisons
+id: d172949f-4468-4aa5-ad62-6cc2f3da58f3
+name: engine_compare
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_content}
+detection:
+    large:
+        mandante.content.bytes|gt: 1000
+    range:
+        mandante.content.bytes|gte: 100
+        mandante.content.bytes|lte: 200
+    condition: large or range
+mandante: {rule_id: MDT-923, wazuh_id: 190923, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - lt matches a missing field
+id: 67405b95-145d-413c-a6f1-5b2df358cea3
+name: engine_compare_missing
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_content}
+detection:
+    selection:
+        mandante.content.bytes|lt: 10
+    condition: selection
+mandante: {rule_id: MDT-924, wazuh_id: 190924, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - negated comparison and float equality
+id: ac67c0eb-415a-438f-944e-f69c609c7cd9
+name: engine_compare_negated
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_content}
+detection:
+    small:
+        mandante.content.bytes|gt|neq: 500
+        mandante.content.class: web
+    fraction:
+        mandante.content.bytes: 1.5
+    condition: small or fraction
+mandante: {rule_id: MDT-925, wazuh_id: 190925, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - booleans
+id: 7cb3da27-7069-4a94-9983-bab2ddf6f03c
+name: engine_booleans
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    untrusted:
+        mandante.provenance.untrusted: true
+    main:
+        mandante.agent.sidechain: false
+        gen_ai.tool.name: Task
+    condition: untrusted or main
+mandante: {rule_id: MDT-926, wazuh_id: 190926, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - boolean written as a string
+id: 30a0e8b0-6198-4d8d-958b-d9b1ddcc135c
+name: engine_boolean_as_string
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    selection:
+        mandante.provenance.untrusted: 'true'
+    condition: selection
+mandante: {rule_id: MDT-927, wazuh_id: 190927, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - regular expressions
+id: 08e4fe36-fd87-476b-b7d1-9b7eed8d028a
+name: engine_regex
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    pipe:
+        process.command_line|re: '^curl .{0,60}\| ?sh'
+    canary:
+        process.command_line|re|i: 'MANDANTE-CANARY-[0-9]+'
+    dollar:
+        file.path|re: '\.sh$'
+    lines:
+        process.command_line|re|m: '^exit [0-9]$'
+    dotall:
+        process.command_line|re|s: 'begin.{0,80}end'
+    key_file:
+        file.path|re: '[^/]{1,40}\.(?:pem|key)$'
+    url:
+        url.full|re: '^https://[a-z0-9.\-]{1,60}\.invalid/\x61'
+    condition: 1 of them
+mandante: {rule_id: MDT-928, wazuh_id: 190928, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - case-insensitive regex and the dotless i
+id: f0b9b7fa-ecfd-4ac2-bcab-7ffe4ac92c27
+name: engine_regex_folding
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    selection:
+        process.command_line|re|i: 'pip [a-z]+'
+    negated:
+        process.command_line|re|i: '^p[^i]p '
+    condition: selection or negated
+mandante: {rule_id: MDT-929, wazuh_id: 190929, mitigation: {action: t, residual_gap: t, detect: t}}

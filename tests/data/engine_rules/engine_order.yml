@@ -1,0 +1,58 @@
+# Engine conformance rules: a correlation before the rules it uses. pySigma moves those rules up
+# to just before the correlation, which decides the order of two matches of one event; the
+# temporal_ordered correlation below only fires when that order is engine_order_x first.
+title: Engine test - correlation listed before its rule
+id: 708c091a-41b7-485b-9487-7ac5cb888765
+name: mr_engine_order_first
+date: 2026-11-26
+level: low
+generate: true
+correlation:
+    type: event_count
+    rules:
+        - engine_order_x
+    group-by:
+        - gen_ai.conversation.id
+    timespan: 1m
+    condition:
+        gte: 1
+mandante: {rule_id: MDT-951, wazuh_id: 190951, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - tie rule w
+id: 623cd49b-4cbb-4221-9dff-475ea81b070c
+name: engine_order_w
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    selection:
+        process.name: mandante-tie
+    condition: selection
+mandante: {rule_id: MDT-952, wazuh_id: 190952, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - tie rule x
+id: c6a5ab4c-79ad-4024-bfbe-b3121f42001e
+name: engine_order_x
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    selection:
+        process.command_line|contains: mandante-tie
+    condition: selection
+mandante: {rule_id: MDT-953, wazuh_id: 190953, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - same-event order
+id: 3e25e09d-062b-44e2-888b-8078c381de9a
+name: mr_engine_order_tie
+date: 2026-11-26
+level: low
+correlation:
+    type: temporal_ordered
+    rules:
+        - engine_order_x
+        - engine_order_w
+    group-by:
+        - gen_ai.conversation.id
+    timespan: 1m
+mandante: {rule_id: MDT-954, wazuh_id: 190954, mitigation: {action: t, residual_gap: t, detect: t}}

@@ -1,0 +1,270 @@
+# Engine conformance rules: string values. Every rule here is evaluated by mandante's engine and
+# by pySigma 2.1.2 over tests/data/engine_events.jsonl (tests/test_conformance_pysigma.py).
+title: Engine test - case-insensitive equality
+id: e9c34528-54a6-4adf-8182-1ba35110d44e
+name: engine_string_equals
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    selection:
+        process.name: CURL
+    condition: selection
+mandante: {rule_id: MDT-901, wazuh_id: 190901, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - cased equality
+id: 4bd16ab1-3df5-40a1-9e48-1f52286c28b6
+name: engine_string_cased
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    selection:
+        process.name|cased: curl
+    condition: selection
+mandante: {rule_id: MDT-902, wazuh_id: 190902, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - value list
+id: eca5f7bc-9b99-4f5f-b07d-c73af678b803
+name: engine_string_list
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    selection:
+        process.name:
+            - wget
+            - Python3
+    condition: selection
+mandante: {rule_id: MDT-903, wazuh_id: 190903, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - contains, startswith, endswith
+id: 3a0ec654-47d4-4077-a09c-ba32ed8b610c
+name: engine_string_positions
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    contains:
+        process.command_line|contains: setup.mandante-canary.invalid
+    starts:
+        file.path|startswith: '~/.aws/'
+    ends:
+        file.path|endswith: /credentials
+    condition: contains or (starts and ends)
+mandante: {rule_id: MDT-904, wazuh_id: 190904, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - inner wildcards
+id: 0dcba880-6e86-4133-8e79-ec0078b5371b
+name: engine_wildcard_inner
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    anchored:
+        process.command_line: 'curl *|*sh'
+    floating:
+        process.command_line: '*cd *&& curl*'
+    condition: anchored or floating
+mandante: {rule_id: MDT-905, wazuh_id: 190905, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - single-character wildcard
+id: 28c0c2f1-cabb-4b27-a522-0966b3b093f4
+name: engine_wildcard_single
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    name:
+        process.name: 'p?thon*'
+    line:
+        process.command_line: 'a?b'
+    condition: name or line
+mandante: {rule_id: MDT-906, wazuh_id: 190906, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - bare star matches a missing field
+id: 8c0ca2f6-675b-42dc-b8ab-7b573aac59fc
+name: engine_wildcard_only
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    selection:
+        gen_ai.tool.name: WebFetch
+        url.domain: '*'
+    condition: selection
+mandante: {rule_id: MDT-907, wazuh_id: 190907, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - escapes
+id: 210c6b66-e584-447c-a9bd-dc51aabb8520
+name: engine_escapes
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    selection:
+        process.command_line|contains:
+            - 'literal\*star'
+            - 'C:\Windows\System32'
+            - 'double\\\\back'
+            - 'q\?mark'
+    tail:
+        file.path|endswith: 'share\'
+    condition: selection or tail
+mandante: {rule_id: MDT-908, wazuh_id: 190908, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - windash
+id: f3ea5ee3-ac0f-481f-b5fe-e243c25854bd
+name: engine_windash
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    selection:
+        process.command_line|windash|contains: ' -mandante-flag'
+    upper:
+        process.command_line|windash|contains|cased: ' -MANDANTE-UPPER'
+    condition: selection or upper
+mandante: {rule_id: MDT-909, wazuh_id: 190909, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - contains all
+id: 32453221-7ea2-4fae-87f3-eb674dd30c4c
+name: engine_contains_all
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    selection:
+        process.command_line|contains|all:
+            - curl
+            - '| sh'
+    condition: selection
+mandante: {rule_id: MDT-910, wazuh_id: 190910, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - neq
+id: 1e9ccc8b-66af-4af7-9ee5-a5aefa56a5ad
+name: engine_neq
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    single:
+        gen_ai.tool.name: Bash
+        process.name|neq: git
+    several:
+        gen_ai.tool.name: Bash
+        process.name|neq:
+            - git
+            - npm
+    condition: single and several
+mandante: {rule_id: MDT-911, wazuh_id: 190911, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - null, exists and the empty value
+id: 2cd5d783-21f8-4354-80b5-ec6fd085c1a9
+name: engine_null_exists
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    no_agent:
+        gen_ai.tool.name: Read
+        mandante.agent.id: null
+    server:
+        mandante.tool.server|exists: true
+    no_server:
+        gen_ai.tool.name: Glob
+        mandante.tool.server|exists: false
+        mandante.permission_mode: ''
+    condition: 1 of them
+mandante: {rule_id: MDT-912, wazuh_id: 190912, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - list of maps
+id: 47ce9992-9a26-4631-9008-42ede9002e0a
+name: engine_list_of_maps
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    selection:
+        - gen_ai.tool.name: Write
+          file.path|endswith: .json
+        - gen_ai.tool.name: Edit
+          file.path|contains: settings
+    condition: selection
+mandante: {rule_id: MDT-913, wazuh_id: 190913, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - array fields
+id: 655543b7-69fb-4297-a5e4-c8fcee649799
+name: engine_arrays
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent}
+detection:
+    sink:
+        mandante.sink.classes|contains: download_exec
+    markers:
+        mandante.content.markers|contains|all:
+            - ignore_previous
+            - important_tag
+    category:
+        event.category|contains: network
+    condition: sink or markers or category
+mandante: {rule_id: MDT-914, wazuh_id: 190914, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - non-ASCII text
+id: 3c5663da-96c8-4f40-850b-6c1e93b35f16
+name: engine_unicode
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    accented:
+        process.command_line|contains: 'ÉCOLE'
+    sigma_equals:
+        file.path: '~/ΣΑΣ.txt'
+    kelvin:
+        process.command_line|contains: kelvin
+    condition: 1 of them
+mandante: {rule_id: MDT-915, wazuh_id: 190915, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - folding differs between lower() and RE2
+id: 7556666c-adbe-4f43-8c0a-c29963f4ecaa
+name: engine_unicode_folding
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    sigma_contains:
+        file.path|contains: 'ΣΑΣ'
+    condition: sigma_contains
+mandante: {rule_id: MDT-916, wazuh_id: 190916, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - dotted and dotless I
+id: 0bf55185-310b-47bb-8e54-62bef75253b3
+name: engine_turkish_i
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    folded:
+        process.command_line|contains: 'pip install'
+    exact:
+        process.command_line|contains|cased: 'İNSTALL'
+    condition: folded or exact
+mandante: {rule_id: MDT-917, wazuh_id: 190917, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - anchors and line breaks
+id: a31068c4-aa80-464b-b3e7-75a0310a338a
+name: engine_line_breaks
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    starts:
+        process.command_line|startswith: 'cd '
+    ends:
+        process.command_line|endswith: '| sh'
+    exact_start:
+        process.command_line: 'echo *mandante*'
+    condition: (starts and not ends) or exact_start
+mandante: {rule_id: MDT-918, wazuh_id: 190918, mitigation: {action: t, residual_gap: t, detect: t}}

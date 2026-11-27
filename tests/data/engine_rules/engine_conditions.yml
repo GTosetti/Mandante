@@ -1,0 +1,140 @@
+# Engine conformance rules: condition precedence, selectors, keywords and logsource routing.
+title: Engine test - or binds looser than and, and than not
+id: 730033f4-5026-4ff5-87bb-5342f625e0f4
+name: engine_cond_precedence
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    bash:
+        gen_ai.tool.name: Bash
+    read:
+        gen_ai.tool.name: Read
+    canary:
+        process.command_line|contains: mandante-canary
+    condition: read or bash and not canary
+mandante: {rule_id: MDT-931, wazuh_id: 190931, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - parentheses and not
+id: 0e3afc7e-4880-4a74-9329-97b78a1d193a
+name: engine_cond_parens
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    curl:
+        process.name: curl
+    wget:
+        process.name: wget
+    egress:
+        mandante.sink.classes|contains: network_egress
+    secret:
+        mandante.sink.classes|contains: secret_in_egress
+    condition: (curl or wget) and not (egress and not secret)
+mandante: {rule_id: MDT-932, wazuh_id: 190932, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - 1 of and all of with patterns
+id: d9a53aa4-9ef8-40d3-b358-10d0d21b2020
+name: engine_cond_selectors
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    sel_shell:
+        gen_ai.tool.name: Bash
+    sel_curl:
+        process.command_line|contains: curl
+    any_pipe:
+        process.command_line|contains: '| sh'
+    any_collect:
+        process.command_line|contains: collect.mandante
+    condition: all of sel_* and not 1 of any_*
+mandante: {rule_id: MDT-933, wazuh_id: 190933, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - them skips underscore names
+id: b47c036f-8d1c-4945-8a17-bd8a1acb6c77
+name: engine_cond_them
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    web:
+        gen_ai.tool.name: WebFetch
+    mcp:
+        gen_ai.tool.type: extension
+    _docs:
+        url.domain: docs.mandante-canary.invalid
+    condition: 1 of them and not _docs
+mandante: {rule_id: MDT-934, wazuh_id: 190934, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - a list of conditions is an or
+id: 6a40294c-0388-4fb1-a4f7-51184e522593
+name: engine_cond_list
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_tool_call}
+detection:
+    write:
+        gen_ai.tool.name: Write
+    edit:
+        gen_ai.tool.name: Edit
+    claude:
+        file.path|contains: .claude
+    condition:
+        - write and claude
+        - edit
+mandante: {rule_id: MDT-935, wazuh_id: 190935, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - keywords
+id: 804bc288-5be6-45ab-8b59-fb528df9baee
+name: engine_keywords
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent}
+detection:
+    plain:
+        - mandante-canary-keyword
+        - 'ÉCOLE'
+    wildcard:
+        - 'setup*invalid'
+        - 'kw?rd-mandante'
+    condition: plain or wildcard
+mandante: {rule_id: MDT-936, wazuh_id: 190936, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - no category applies to every event
+id: f563fa1d-e97c-441c-8e51-30c1aa3144f0
+name: engine_any_category
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent}
+detection:
+    selection:
+        gen_ai.conversation.id: mandante-canary-session-3
+    condition: selection
+mandante: {rule_id: MDT-937, wazuh_id: 190937, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - session category
+id: 7b447314-eedc-412c-b558-432d5a7cf5f8
+name: engine_session_category
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_session}
+detection:
+    selection:
+        mandante.permission_mode: bypassPermissions
+    condition: selection
+mandante: {rule_id: MDT-938, wazuh_id: 190938, mitigation: {action: t, residual_gap: t, detect: t}}
+---
+title: Engine test - content category
+id: e2e4cc00-bcce-4851-bbe5-0227c69d2c65
+name: engine_content_category
+date: 2026-11-26
+level: low
+logsource: {product: ai_coding_agent, category: agent_content}
+detection:
+    selection:
+        mandante.content.class:
+            - web
+            - mcp
+    condition: selection
+mandante: {rule_id: MDT-939, wazuh_id: 190939, mitigation: {action: t, residual_gap: t, detect: t}}
