@@ -14,7 +14,8 @@ Sigma and Wazuh rules that condition on it.
 
 Detection rules for AI coding agents identify the agent by process ancestry and then look
 for sensitive actions. That tells you *that the agent did something*, not *who asked for it*,
-so the rules are noisy: Elastic tags its own permission-bypass rule `Noise: High`, Sophos
+so the rules are noisy: Elastic tags its own permission-bypass rule `Noise: High`
+([rule](https://github.com/elastic/detection-rules/blob/06a05eb45d6e10d8f4ddc24ac88edcd5c4f47ee6/rules/cross-platform/defense_evasion_genai_cli_unsafe_permission_bypass.toml)), Sophos
 [reported](https://www.sophos.com/en-us/blog/2607_agents_vs_telemetry) benign Claude Code,
 Cursor and Codex sessions tripping attacker rules, and the
 [ACE paper](https://arxiv.org/abs/2609.28915) measured Falco's default rules near chance
