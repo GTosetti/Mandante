@@ -56,6 +56,8 @@ class Command:
     stage: int  # position in its pipeline; stage > 0 reads the previous stage's output
     parent: int | None  # the command whose words contain this one ($(...), <(...), (...))
     in_name: bool  # nested in the command-name position: its output is run as a command
+    argument: int | None  # nested in a word: that word's index in the parent's words
+    in_stdin: bool  # nested in a here-string or a "<" target: its output is the parent's stdin
     stdin_text: str | None  # here-document body or here-string
 
 
@@ -74,7 +76,7 @@ def parse(text: str, dialect: str = POSIX) -> list[Command]:
     """Simple commands of ``text`` in source order, nested ones after the command holding them."""
     parser = _Parser(text[:MAX_CHARS])
     try:
-        parser.script(0, dialect, parent=None, in_name=False, closer=None, depth=0)
+        parser.script(0, dialect, nesting=_Nesting(), closer=None, depth=0)
     except _TooManyCommands:
         pass
     return [builder.freeze() for builder in parser.builders]
@@ -144,13 +146,22 @@ class _TooManyCommands(Exception):
     """Parsing stops at MAX_COMMANDS; what was parsed so far is kept."""
 
 
+@dataclass(frozen=True)
+class _Nesting:
+    """Where a nested script sits in the command holding it; see the fields of Command."""
+
+    parent: int | None = None
+    in_name: bool = False
+    argument: int | None = None
+    in_stdin: bool = False
+
+
 @dataclass
 class _Builder:
     index: int
     pipeline: int
     stage: int
-    parent: int | None
-    in_name: bool
+    nesting: _Nesting
     words: list[str] = field(default_factory=list)
     redirects: list[tuple[str, str]] = field(default_factory=list)
     stdin_text: str | None = None
@@ -162,8 +173,10 @@ class _Builder:
             redirects=tuple(self.redirects),
             pipeline=self.pipeline,
             stage=self.stage,
-            parent=self.parent,
-            in_name=self.in_name,
+            parent=self.nesting.parent,
+            in_name=self.nesting.in_name,
+            argument=self.nesting.argument,
+            in_stdin=self.nesting.in_stdin,
             stdin_text=self.stdin_text,
         )
 
@@ -173,8 +186,7 @@ class _Cursor:
     """Where one script level is: the pipeline, the command and the word being built."""
 
     pipeline: int
-    parent: int | None
-    in_name: bool
+    nesting: _Nesting
     stage: int = 0
     command: _Builder | None = None
     word: list[str] | None = None
@@ -191,18 +203,11 @@ class _Parser:
     # --- structure ---------------------------------------------------------------------------
 
     def script(
-        self,
-        i: int,
-        dialect: str,
-        *,
-        parent: int | None,
-        in_name: bool,
-        closer: str | None,
-        depth: int,
+        self, i: int, dialect: str, *, nesting: _Nesting, closer: str | None, depth: int
     ) -> int:
         """Parse commands from ``i`` up to ``closer`` (or the end); returns the index after it."""
         text, end = self.text, len(self.text)
-        cur = _Cursor(pipeline=self._next_pipeline(), parent=parent, in_name=in_name)
+        cur = _Cursor(pipeline=self._next_pipeline(), nesting=nesting)
         while i < end:
             char = text[i]
             if char == closer:
@@ -301,11 +306,17 @@ class _Parser:
             return len(self.text) if close < 0 else close + 1
         in_name = cur.word is None and not (cur.command and cur.command.words)
         holder = self._command(cur)
+        # The word being built ends up at the next index of the holder's words, unless a pending
+        # redirection takes it: python -c "$(curl x)" is in word 2, bash < <(curl x) in stdin.
+        nesting = _Nesting(
+            parent=holder.index,
+            in_name=in_name,
+            argument=len(holder.words) if cur.redirect is None else None,
+            in_stdin=cur.redirect in ("<", "<<<"),
+        )
         if cur.word is None:
             cur.word = []
-        return self.script(
-            i, dialect, parent=holder.index, in_name=in_name, closer=closer, depth=depth + 1
-        )
+        return self.script(i, dialect, nesting=nesting, closer=closer, depth=depth + 1)
 
     def _heredoc_bodies(self, i: int) -> int:
         """Consume the bodies of here-documents opened on the line that just ended."""
@@ -451,8 +462,7 @@ class _Parser:
                 index=len(self.builders),
                 pipeline=cur.pipeline,
                 stage=cur.stage,
-                parent=cur.parent,
-                in_name=cur.in_name,
+                nesting=cur.nesting,
             )
             self.builders.append(cur.command)
         return cur.command

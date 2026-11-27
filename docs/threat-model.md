@@ -154,7 +154,9 @@ Sigma; see [design section 2](design.md#2-scope)).
   an encoded stage is invisible to a text classifier
   ([ClawHavoc](#openclaw-clawhub-malicious-skills)). Within one command, a download saved by
   `-o`, by a stdout redirect or by a decoder it feeds (`curl ... | base64 -d > f.js && node f.js`)
-  and then run is `download_exec`.
+  and then run is `download_exec`; one that only reaches a program's data (an argument after
+  inline code, a file the program reads) is not, and neither is inline code that runs the data
+  it was given (`python -c "exec(sys.stdin.read())"`).
 - **Running a workspace script has no specific indicator**, so its verdict is `none`
   ([Miasma](#miasma-hades-agent-config-injection), [DUSTMAKER](#gtig-unc6780-dustmaker),
   [strutil-core](#strutil-core-rubygem-miasma)).

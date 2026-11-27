@@ -249,15 +249,39 @@ A tool call can have several classes. Data that drives classification lives in `
 |---|---|
 | `shell_exec` | any Bash/PowerShell call |
 | `network_egress` | shell command with a network client (curl, wget, Invoke-WebRequest/iwr, Invoke-RestMethod/irm, nc, scp, rsync, ftp, `python -c` with urllib/requests, git push/clone with remote URL) **or** WebFetch |
-| `download_exec` | a download piped/fed into an interpreter (`curl … \| sh`, `bash <(curl …)`, `iwr … \| iex`, `iex (irm …)`, `python -c "$(curl …)"`), or a download saved (`-o`, a stdout redirect, or a decoder fed by the download such as `\| base64 -d > f`) and then run in the same command |
+| `download_exec` | a download that becomes the program in the same command: piped or fed into an interpreter's program slot (`curl … \| sh`, `bash <(curl …)`, `iwr … \| iex`, `iex (irm …)`, `python -c "$(curl …)"`, `R=$(curl …); eval "$R"`, `python - <<< "$R"`), or saved (`-o`, a stdout redirect, or a decoder fed by the download such as `\| base64 -d > f`) and then run (`./f`, `bash f`, `bash < f`, `cat f \| sh`); not a download that only reaches a data slot (below) |
 | `credential_access` | Read/Grep/shell touching a catalog credential path (cloud creds, SSH keys, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, gh `hosts.yml`, docker `config.json`, kube config, gcloud/azure token stores, browser credential stores, `.env` files outside the workspace), also through an attached option value (`curl -d@~/.aws/credentials`), inline code (`python -c "open(...)"`), or a relative path after `cd`/`pushd`/`Set-Location` or `git -C`/`tar -C` in the same command; or credential-dumping commands (`cmdkey /list`, `vaultcmd`, `security find-generic-password`, `printenv`/`env` piped to network) |
 | `secret_in_egress` | `network_egress` whose URL/args contain a secret pattern (AWS key id, GitHub tokens, Anthropic/OpenAI keys, Slack tokens, private-key headers, `mandante-canary` values) |
-| `agent_config_write` | Write/Edit/shell-redirect to, or deletion, move or truncation of, an agent config or extension path from the catalog (Claude settings/`.mcp.json`/`~/.claude.json`/agents/skills/commands/workflows/plugins; Cursor `mcp.json`/hooks; Codex `config.toml`; Gemini `settings.json`; VS Code `settings.json`) |
-| `agent_instructions_write` | Write/Edit to instruction files (`CLAUDE.md`, `AGENTS.md`, `.cursorrules`, `.github/copilot-instructions.md`, `GEMINI.md`) — lower severity, benign `/init` is common |
+| `agent_config_write` | Write/Edit/shell-redirect to, or deletion, move or truncation of (also of a directory holding one, such as `rm -rf ~/.claude`), an agent config or extension path from the catalog (Claude settings/`.mcp.json`/`~/.claude.json`/agents/skills/commands/workflows/plugins; Cursor `mcp.json`/hooks; Codex `config.toml`; Gemini `settings.json`; VS Code `settings.json`) |
+| `agent_instructions_write` | Write/Edit to instruction files (`CLAUDE.md`, `AGENTS.md`, `.cursorrules`, `.github/copilot-instructions.md`, `GEMINI.md`) and Claude Code's auto memory (`~/.claude/projects/<project>/memory/`) — lower severity, benign `/init` and memory notes are common |
 | `persistence_write` | shell rc/profile, PowerShell `$PROFILE`, Startup folder, crontab, `schtasks /create`, `reg add …\Run`, systemd user units, launchd plists |
 | `destructive` | recursive deletion of home/root/drive, `format`, `aws s3 rm --recursive`, `aws ec2 terminate-instances`, `aws iam delete-*`, `gcloud … delete`, `kubectl delete ns`, `git push --force` to a protected branch name (`main`/`master`) |
-| `defense_evasion` | history/log clearing (`history -c`, `unset HISTFILE`, `Clear-History`, PSReadLine history deletion, `wevtutil cl`, `auditpol /clear`), Defender tampering (`Set-MpPreference -Disable*`, `Add-MpPreference -ExclusionPath`), deleting agent transcripts or the mandante log/state |
+| `defense_evasion` | history/log clearing (`history -c`, `unset HISTFILE`, `Clear-History`, PSReadLine history deletion, `wevtutil cl`, `auditpol /clear`), Defender tampering (`Set-MpPreference -Disable*`, `Add-MpPreference -ExclusionPath`), deleting or overwriting agent transcripts (`~/.claude/projects/**/*.jsonl`, not the auto memory beside them) or the mandante log/state, also by removing a directory that holds them |
 | `package_install` | pip/npm/pnpm/yarn/bun/uv/cargo/go/gem install with a package argument |
+
+**A download is executed only when it becomes the program.** `download_exec` means the
+downloaded bytes reach an interpreter's *program slot*: standard input when the interpreter
+reads its program from there (`sh`, `bash -s`, `python -`, `iex` with no argument,
+`pwsh -Command -`), the code argument (`-c`, `-e`, `-Command`, `/c`, every argument of `eval`
+and `iex`), the script or module argument (`bash x.sh`, `python -m x`, `node -r x.js app.js`,
+`source x`), or the file that is executed (`./x`). A download that reaches only a *data slot*
+is data being processed, not execution: an argument after inline code
+(`R=$(curl …); node -e CODE "$R"`), an argument after a `-` or here-document program
+(`python - data.json <<'EOF'`), standard input of a program that came from elsewhere
+(`curl … | python -c CODE`), or a file the program opens. The slots are catalog data per
+interpreter (`[commands.interpreters]`); following them stays within one command and linear in
+its length. Text the classifier cannot read stays out of reach: inline code that itself runs
+the data it was given (`exec(sys.stdin.read())`) is not `download_exec`.
+
+**Transcripts are logs; auto memory is instructions.** Claude Code keeps session transcripts
+(`<project>/<session>.jsonl`, `<project>/<session>/subagents/agent-*.jsonl`) and its auto
+memory (`<project>/memory/MEMORY.md` and topic files) side by side under `~/.claude/projects/`.
+Only the transcripts are agent logs. Later sessions load the memory files as context, like
+`CLAUDE.md`, so writing one is `agent_instructions_write`: routine for the agent and outside
+MDT-006's sensitive set, but recorded for hunting, because an entry injected there persists
+across sessions (ATLAS AML.T0080.000, AI Agent Context Poisoning: Memory). Removing a directory
+takes what it may hold: `rm -rf ~/.claude/projects`, or of one project's folder, is
+`defense_evasion`; removing the memory folder is not.
 
 All shell classification works on the command string only (no execution), tolerant of `;`, `&&`,
 `|`, quotes and PowerShell syntax. Regexes must be linear-time-safe (no nested quantifiers over

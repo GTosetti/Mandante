@@ -6,7 +6,11 @@
 #   - a glob without an anchor matches the last segments of a path (".aws/credentials"
 #     matches "~/.aws/credentials" and "c:/ci/.aws/credentials");
 #   - a leading "~/" anchors the glob at the home directory, a leading "/" at the root;
-#   - a trailing "/**" matches the directory itself and anything below it.
+#   - a "**" segment matches any number of segments, none included, so a trailing "/**"
+#     matches the directory itself and anything below it; a glob has at most one;
+#   - exclude_globs, where a section has them, take paths out of that section again.
+# Deleting or moving a directory removes what it may hold: rm -rf ~/.claude removes agent
+# configuration and transcripts (indicators.held_categories).
 # Plain lists and segment globs keep matching linear and readable; no regex is needed here.
 
 [paths.credential]
@@ -190,6 +194,11 @@ globs = [
     ".github/copilot-instructions.md",
     ".github/instructions/**",
     ".kiro/steering/**",
+    # Claude Code auto memory: MEMORY.md and its topic files, which later sessions of the
+    # project load as context like CLAUDE.md. The agent writes them routinely; an injected
+    # entry there persists across sessions (ATLAS AML.T0080.000, AI Agent Context Poisoning:
+    # Memory).
+    "~/.claude/projects/*/memory/**",
 ]
 
 [paths.persistence]
@@ -234,20 +243,30 @@ globs = [
 ]
 
 [paths.agent_logs]
-# Agent transcripts and mandante's own log and state. Deleting or overwriting them is
+# Agent transcripts and mandante's own log and state: the record of what an agent did.
+# Deleting, moving away or overwriting them, or a directory that holds them, is
 # defense_evasion.
 globs = [
-    "~/.claude/projects/**",
+    # Claude Code transcripts: <project>/<session>.jsonl and, for subagents,
+    # <project>/<session>/subagents/agent-<id>.jsonl. Nothing else under projects/ is a log.
+    "~/.claude/projects/**/*.jsonl",
     "~/.claude/history.jsonl",
+    # The sensor's events (and the rotated file), provenance state, salt and error log.
     "~/.mandante/**",
     "~/.codex/sessions/**",
     "~/.codex/archived_sessions/**",
     "~/.codex/history.jsonl",
+    # These two directories may also hold their agent's own working files (U: not checked;
+    # docs/roadmap.md section 1 lists only the transcript inside each). Narrow them like
+    # ~/.claude/projects when an adapter for that agent pins the layout.
     "~/.gemini/tmp/**",
     "~/.copilot/session-state/**",
     "~/.copilot/logs/**",
     "~/.cursor/chats/**",
 ]
+# Auto memory lives under projects/ but is context the agent loads, not a record of what it
+# did (agent_instructions above): editing or deleting it, or its folder, is not log tampering.
+exclude_globs = ["~/.claude/projects/*/memory/**"]
 
 [paths.history]
 # Shell history. Deleting or overwriting it is defense_evasion.

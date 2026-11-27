@@ -257,20 +257,21 @@ def _analyze(
     data = _data()
     commands = shell.parse(script, dialect)
     calls = [shell.invocation(command, data.wrappers) for command in commands]
+    programs = [_program(call, data) for call in calls]
     downloads = [call.name in data.downloaders for call in calls]
     seen = list(roots)
-    for index, call in enumerate(calls):
-        nested = _nested_script(call, data)
+    for index, (call, program) in enumerate(zip(calls, programs, strict=True)):
+        nested = _nested_script(call, program, data)
         if nested is not None and depth < MAX_SCRIPT_DEPTH:
             downloads[index] |= _analyze(*nested, ctx, facts, depth=depth + 1, roots=seen)
         stdin_text = call.command.stdin_text
-        if stdin_text and _reads_stdin(call, data) and depth < MAX_SCRIPT_DEPTH:
+        if stdin_text and program is not None and program.stdin and depth < MAX_SCRIPT_DEPTH:
             dialect_in = _dialect_of(call.name, dialect, data)
             _analyze(stdin_text, dialect_in, ctx, facts, depth=depth + 1, roots=seen)
         _classify_call(call, ctx, facts, data, seen)
         if call.name in data.directory_changers and len(seen) < MAX_DIRECTORY_CHANGES:
             seen.extend(_changed_directories(call, ctx, seen))
-    _flows(commands, calls, downloads, facts, data)
+    _flows(commands, calls, programs, downloads, facts, data)
     return any(downloads)
 
 
@@ -342,11 +343,19 @@ def _classify_call(
 def _flows(
     commands: Sequence[shell.Command],
     calls: Sequence[shell.Invocation],
+    programs: Sequence[_Program | None],
     downloads: Sequence[bool],
     facts: _Facts,
     data: _Data,
 ) -> None:
-    """Classes that come from data moving between commands: pipes, substitutions, variables."""
+    """Classes that come from data moving between commands: pipes, substitutions, variables.
+
+    ``download_exec`` means that downloaded bytes become a program: they reach the program
+    slot of an interpreter (``_Program``), or they are saved to a file that is then run. A
+    download that reaches only a data slot (an argument after inline code or after a ``-``
+    program, a file the program opens, standard input of a program that came from elsewhere)
+    is data being processed, not execution: ``R=$(curl ...); node -e CODE "$R"`` is not one.
+    """
     children: dict[int, list[int]] = defaultdict(list)
     for command in commands:
         if command.parent is not None:
@@ -363,26 +372,27 @@ def _flows(
     feeds = list(provides)
     saved: set[str] = set()
     carries = _carries_download(commands, provides)
-    for command, call in zip(commands, calls, strict=True):
+    for command, call, program in zip(commands, calls, programs, strict=True):
         index = command.index
-        interpreter = call.name in data.interpreters
-        if _references(call, tainted):
-            feeds[index] = True
-            if interpreter:
-                classes.add("download_exec")
+        reads_saved = bool(saved & {shell.command_name(arg) for arg in call.args})
+        if reads_saved or _references(call.args, tainted):
+            feeds[index] = True  # its output carries the download: cat i.sh | sh, echo "$s" | sh
+        if program is not None and _runs_download(
+            call, program, [commands[c] for c in children[index]], provides, tainted
+        ):
+            classes.add("download_exec")
         if provides[index] and _assigns_output(command, call):
             tainted.update(assignment.split("=", 1)[0].lower() for assignment in call.assignments)
         if command.in_name and provides[index]:
             classes.add("download_exec")  # $(curl ...) as the command itself
-        if interpreter and any(provides[c] for c in children[index]):
-            classes.add("download_exec")  # bash <(curl ...), iex (irm ...), python -c "$(...)"
         if _is_network(call, data) and any(dumps[c] for c in children[index]):
             classes.add("credential_access")  # curl -d "$(env)" ...
-        if saved & _run_targets(call, data):
+        if saved & _run_targets(call, program):
             classes.add("download_exec")  # curl -o x ...; chmod +x x; ./x
         saved.update(_download_outputs(call, data))
-        if carries[index] or saved & {shell.command_name(arg) for arg in call.args}:
-            # curl ... > x.sh, curl ... | base64 -d > x.js, base64 -d saved.b64 > x.js
+        if carries[index] or feeds[index]:
+            # curl ... > x.sh, curl ... | base64 -d > x.js, base64 -d saved.b64 > x.js,
+            # echo "$s" > x.sh
             saved.update(
                 shell.command_name(target)
                 for operator, target in command.redirects
@@ -396,7 +406,8 @@ def _flows(
         members.sort(key=lambda i: commands[i].stage)
         for position, index in enumerate(members):
             earlier = members[:position]
-            if _reads_stdin(calls[index], data) and any(feeds[i] for i in earlier):
+            program = programs[index]
+            if program is not None and program.stdin and any(feeds[i] for i in earlier):
                 classes.add("download_exec")  # curl ... | sh, irm ... | iex
             if _is_network(calls[index], data) and any(dumps[i] for i in earlier):
                 classes.add("credential_access")  # env | curl -d @- ...
@@ -417,23 +428,161 @@ def _carries_download(commands: Sequence[shell.Command], provides: Sequence[bool
     return carries
 
 
-def _nested_script(call: shell.Invocation, data: _Data) -> tuple[str, str] | None:
+@dataclass(frozen=True)
+class _Program:
+    """Where an interpreter call takes its program from: the slots a download must reach to run.
+
+    Everything else the call is given is data for that program: the arguments after inline
+    code (``python -c CODE "$R"``) or after the script (``bash x.sh "$R"``, ``python - x.json``),
+    and standard input when the program came from somewhere else.
+    """
+
+    code: tuple[int, ...] = ()  # indexes into args of program text: -c CODE, -Command ..., eval
+    files: tuple[int, ...] = ()  # indexes into args naming the program: x.sh, -m pkg, -r x.js
+    stdin: bool = False  # the program is read from standard input: curl ... | sh, python -
+
+    @property
+    def slots(self) -> tuple[int, ...]:
+        return self.code + self.files
+
+
+def _program(call: shell.Invocation, data: _Data) -> _Program | None:
+    """Where ``call`` takes its program from, or None when it runs no interpreter."""
+    name, args = call.name, call.args
+    if name not in data.interpreters:
+        return None
+    if name in data.evaluators:
+        return _Program(code=tuple(range(len(args))), stdin=not args)  # eval "$s", irm x | iex
+    if name in data.sourcers:
+        first = next((i for i, arg in enumerate(args) if not arg.startswith("-")), None)
+        if first is None:
+            return _Program()
+        return _Program(files=(first,), stdin=args[first] in data.stdin_arguments)
+    if name in data.posix_shells:
+        return _shell_program(args, data)
+    if name in data.powershell_shells:
+        return _powershell_program(args)
+    if name in data.cmd_shells:
+        return _cmd_program(args)
+    return _runtime_program(name, args, data)
+
+
+def _shell_program(args: Sequence[str], data: _Data) -> _Program:
+    """``sh -c CODE``, ``sh -s`` / ``sh -`` / no script (stdin), or ``sh x.sh``.
+
+    Options come in clusters (``-euxc``, ``+x``); one holding ``o`` takes the next word as its
+    value (``-euo pipefail``). The first word after the options is the code when a cluster
+    holds ``c``, and the script otherwise; the words after it are the program's arguments.
+    """
+    wants_code = from_stdin = False
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            i += 1
+            break
+        if len(arg) > 1 and arg[0] in "-+":
+            letters = arg[1:]
+            if letters.isalpha():
+                wants_code = wants_code or "c" in letters
+                from_stdin = from_stdin or "s" in letters
+                i += 2 if "o" in letters or "O" in letters else 1
+                continue
+            if arg.startswith("--"):
+                i += 1  # --login, --noprofile
+                continue
+        break
+    if i >= len(args):
+        return _Program(stdin=not wants_code)
+    if wants_code:
+        return _Program(code=(i,))
+    if from_stdin or args[i] in data.stdin_arguments:
+        return _Program(stdin=True)
+    return _Program(files=(i,))
+
+
+def _powershell_program(args: Sequence[str]) -> _Program:
+    """``pwsh -Command ...`` (the rest is the script), ``-File x.ps1``, a positional, or stdin.
+
+    A positional is a command for Windows PowerShell and a script file for pwsh; both readings
+    are kept. ``-Command -`` and ``-File -`` read the program from standard input.
+    """
+    for i, arg in enumerate(args):
+        option = arg.lower()
+        if len(option) < 2 or not ("-command".startswith(option) or "-file".startswith(option)):
+            continue
+        if i + 1 == len(args) or args[i + 1] == "-":
+            return _Program(stdin=True)
+        if option.startswith("-c"):
+            return _Program(code=tuple(range(i + 1, len(args))))
+        return _Program(files=(i + 1,))
+    first = next((i for i, arg in enumerate(args) if not arg.startswith("-")), None)
+    if first is None:
+        return _Program(stdin=True)
+    return _Program(code=tuple(range(first, len(args))), files=(first,))
+
+
+def _cmd_program(args: Sequence[str]) -> _Program:
+    """``cmd /c ...`` or ``/k ...`` (the rest is the command line); stdin with switches only."""
+    for i, arg in enumerate(args):
+        if arg.lower() in ("/c", "/k"):
+            return _Program(code=tuple(range(i + 1, len(args))))
+    return _Program(stdin=all(arg.startswith("/") for arg in args))
+
+
+def _runtime_program(name: str, args: Sequence[str], data: _Data) -> _Program:
+    """python, node, perl, ruby, php, deno: options, then inline code, a script or stdin.
+
+    Inline code (``-c``, ``-e``; perl takes several) and a named program (``python -m pkg``)
+    end the search: what follows are the program's arguments. Preloaded code (``node -r``)
+    does not, the program still follows. Without code or a script the program is stdin.
+    """
+    inline = data.inline_code_options.get(name, ())
+    named = data.program_options.get(name, ())
+    preload = data.preload_options.get(name, ())
+    valued = data.value_options.get(name, ())
+    subcommands = data.subcommands.get(name, ())
+    code: list[int] = []
+    files: list[int] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if (found := _option_at(args, i, inline)) is not None:
+            code.append(found[0])
+            i = found[0] + 1
+        elif (found := _option_at(args, i, named)) is not None:
+            return _Program(code=tuple(code), files=(*files, found[0]))
+        elif (found := _option_at(args, i, preload)) is not None:
+            files.append(found[0])
+            i = found[0] + 1
+        elif arg in data.stdin_arguments:
+            return _Program(code=tuple(code), files=tuple(files), stdin=not code)
+        elif (found := _option_at(args, i, valued)) is not None:
+            i = found[0] + 1
+        elif arg.startswith("-"):
+            i += 1
+        elif code:
+            break  # python -c CODE "$R": the code's own arguments
+        elif arg.lower() in subcommands:
+            subcommands = ()  # one word: deno run x.ts, deno eval CODE
+            i += 1
+        else:
+            return _Program(files=(*files, i))
+    return _Program(code=tuple(code), files=tuple(files), stdin=not code)
+
+
+def _nested_script(
+    call: shell.Invocation, program: _Program | None, data: _Data
+) -> tuple[str, str] | None:
     """The script a shell runs from -c / -Command / /c, and its dialect."""
-    args = call.args
+    if program is None or not program.code:
+        return None
     if call.name in data.posix_shells:
-        for i, arg in enumerate(args[:-1]):
-            if arg.startswith("-") and not arg.startswith("--") and arg[1:].isalpha():
-                if "c" in arg[1:]:
-                    return args[i + 1], shell.POSIX
-    elif call.name in data.powershell_shells:
-        for i, arg in enumerate(args):
-            option = arg.lower()
-            if len(option) >= 2 and "-command".startswith(option):
-                return " ".join(args[i + 1 :]), shell.POWERSHELL
-    elif call.name in data.cmd_shells:
-        for i, arg in enumerate(args):
-            if arg.lower() in ("/c", "/k"):
-                return " ".join(args[i + 1 :]), shell.POSIX
+        return call.args[program.code[0]], shell.POSIX
+    if call.name in data.powershell_shells:
+        return " ".join(call.args[i] for i in program.code), shell.POWERSHELL
+    if call.name in data.cmd_shells:
+        return " ".join(call.args[i] for i in program.code), shell.POSIX
     return None
 
 
@@ -445,15 +594,37 @@ def _dialect_of(name: str, current: str, data: _Data) -> str:
     return current
 
 
-def _reads_stdin(call: shell.Invocation, data: _Data) -> bool:
-    """An interpreter that takes its program from standard input."""
-    if call.name not in data.interpreters:
-        return False
-    if any(arg in data.stdin_arguments for arg in call.args):
+def _runs_download(
+    call: shell.Invocation,
+    program: _Program,
+    nested: Iterable[shell.Command],
+    provides: Sequence[bool],
+    tainted: set[str],
+) -> bool:
+    """Whether downloaded bytes held in memory reach the program of ``call`` (not its data).
+
+    They arrive in a variable (``python -c "$R"``, ``eval "$R"``, ``iex $s``), in a nested
+    command's output (``python -c "$(curl ...)"``, ``bash <(curl ...)``, ``iex (irm ...)``), or
+    on standard input from a here-string or ``<`` (``python - <<< "$R"``,
+    ``bash < <(curl ...)``). A here-document counts as expanding its variables even when a
+    quoted delimiter would stop that (the parser keeps no quoting). Pipes are followed in
+    ``_flows``, saved files in ``_run_targets``.
+    """
+    if _references([call.args[i] for i in program.slots], tainted):
         return True
-    if call.name in data.posix_shells and "-s" in call.args:
+    stdin_text = call.command.stdin_text
+    if program.stdin and stdin_text and _references([stdin_text], tainted):
         return True
-    return not any(arg and not arg.startswith("-") for arg in call.args)
+    slots = frozenset(program.slots)  # one lookup per nested command, however many arguments
+    first = len(call.command.words) - len(call.args)  # index of args[0] in the words
+    for child in nested:
+        if not provides[child.index]:
+            continue
+        if child.in_stdin and program.stdin:
+            return True
+        if child.argument is not None and child.argument - first in slots:
+            return True
+    return False
 
 
 def _is_network(call: shell.Invocation, data: _Data) -> bool:
@@ -500,11 +671,12 @@ def _assigns_output(command: shell.Command, call: shell.Invocation) -> bool:
     return bool(call.assignments) and (call.name == "" or command.words[1:2] == ("=",))
 
 
-def _references(call: shell.Invocation, variables: set[str]) -> bool:
+def _references(words: Iterable[str], variables: set[str]) -> bool:
+    """Whether any of ``words`` expands one of ``variables`` (``$r``, ``${r}``; lowercase)."""
     if not variables:
         return False
-    for arg in call.args:
-        lowered = arg.lower()
+    for word in words:
+        lowered = word.lower()
         for variable in variables:
             if "${" + variable + "}" in lowered:
                 return True
@@ -536,15 +708,22 @@ def _download_outputs(call: shell.Invocation, data: _Data) -> set[str]:
     return outputs
 
 
-def _run_targets(call: shell.Invocation, data: _Data) -> set[str]:
-    """Comparable names of files a command executes (./x, sh x.sh, & .\\x.ps1)."""
+def _run_targets(call: shell.Invocation, program: _Program | None) -> set[str]:
+    """Comparable names of the files a command runs as a program.
+
+    The command itself (``./x``, ``& .\\x.ps1``), an interpreter's program slots (``sh x.sh``,
+    ``node -r ./x.js app.js``, ``bash -c ./x.sh``) and, for a program read from standard
+    input, a ``<`` redirection (``bash < x.sh``). Files the program only reads are not run:
+    ``python - data.json``, ``python -c CODE data.json``, ``python x.py data.json``.
+    """
     targets: set[str] = set()
     if "/" in call.word or "\\" in call.word:
         targets.add(call.name)
-    if call.name in data.interpreters:
-        first = next((arg for arg in call.args if arg and not arg.startswith("-")), None)
-        if first is not None:
-            targets.add(shell.command_name(first))
+    if program is not None:
+        targets.update(shell.command_name(call.args[i]) for i in program.slots)
+        if program.stdin:
+            redirects = call.command.redirects
+            targets.update(shell.command_name(target) for op, target in redirects if op == "<")
     return targets
 
 
@@ -613,9 +792,14 @@ def _moved_sources(call: shell.Invocation, data: _Data) -> list[str]:
 
 
 def _removal_classes(path: str) -> set[str]:
+    """Classes of deleting, moving away or truncating ``path``, a file or a directory.
+
+    A directory takes what it may hold with it: ``rm -rf ~/.claude/projects`` removes every
+    transcript although the directory itself is not one.
+    """
     if not path:
         return set()
-    categories = indicators.path_categories(path)
+    categories = indicators.path_categories(path) | indicators.held_categories(path)
     return {_REMOVAL_CLASSES[category] for category in categories if category in _REMOVAL_CLASSES}
 
 
@@ -715,22 +899,36 @@ def _is_broad(path: str, data: _Data) -> bool:
 def _option_value(args: Sequence[str], options: Iterable[str]) -> str | None:
     """Value of the first matching option: ``-o x``, ``-ox``, ``-sSLo x``, ``--out=x``."""
     options = tuple(options)
-    for i, arg in enumerate(args):
-        following = args[i + 1] if i + 1 < len(args) else None
-        for option in options:
-            if len(option) == 2 and option[0] == "-" and option[1] != "-":
-                body = arg[1:]
-                if not arg.startswith("-") or arg.startswith("--"):
-                    continue
-                position = body.find(option[1])
-                if position >= 0 and all(char.isalpha() for char in body[:position]):
-                    return body[position + 1 :] or following
-            else:
-                lowered, name = arg.lower(), option.lower()
-                if lowered == name:
-                    return following
-                if lowered.startswith((name + "=", name + ":")):
-                    return arg[len(name) + 1 :]
+    for i in range(len(args)):
+        found = _option_at(args, i, options)
+        if found is not None:
+            return found[1]
+    return None
+
+
+def _option_at(args: Sequence[str], i: int, options: Sequence[str]) -> tuple[int, str] | None:
+    """The value of ``args[i]`` when it is one of ``options`` and has one, and where it is.
+
+    ``-o x`` and ``--out x`` give the next word's index, ``-ox``, ``-sSLox`` and ``--out=x``
+    their own: a substitution written in that word is part of the value.
+    """
+    arg = args[i]
+    following = (i + 1, args[i + 1]) if i + 1 < len(args) else None
+    for option in options:
+        if len(option) == 2 and option[0] == "-" and option[1] != "-":
+            if not arg.startswith("-") or arg.startswith("--"):
+                continue
+            body = arg[1:]
+            position = body.find(option[1])
+            if position >= 0 and all(char.isalpha() for char in body[:position]):
+                rest = body[position + 1 :]
+                return (i, rest) if rest else following
+        else:
+            lowered, name = arg.lower(), option.lower()
+            if lowered == name:
+                return following
+            if lowered.startswith((name + "=", name + ":")):
+                return i, arg[len(name) + 1 :]
     return None
 
 
@@ -837,6 +1035,13 @@ class _Data:
     wrappers: frozenset[str]
     interpreters: frozenset[str]
     stdin_arguments: frozenset[str]
+    evaluators: frozenset[str]
+    sourcers: frozenset[str]
+    inline_code_options: Mapping[str, tuple[str, ...]]
+    program_options: Mapping[str, tuple[str, ...]]
+    preload_options: Mapping[str, tuple[str, ...]]
+    value_options: Mapping[str, tuple[str, ...]]
+    subcommands: Mapping[str, tuple[str, ...]]
     posix_shells: frozenset[str]
     powershell_shells: frozenset[str]
     cmd_shells: frozenset[str]
@@ -844,7 +1049,6 @@ class _Data:
     remote_copy: frozenset[str]
     downloaders: frozenset[str]
     git_remote_subcommands: frozenset[str]
-    inline_code_options: Mapping[str, tuple[str, ...]]
     inline_markers: tuple[str, ...]
     output_options: Mapping[str, tuple[str, ...]]
     remote_name_options: Mapping[str, tuple[str, ...]]
@@ -898,6 +1102,13 @@ def _data() -> _Data:
         wrappers=frozenset(commands["wrappers"]),
         interpreters=names("commands.interpreters", "names"),
         stdin_arguments=frozenset(data.section("commands.interpreters")["stdin_arguments"]),
+        evaluators=names("commands.interpreters", "evaluators"),
+        sourcers=names("commands.interpreters", "sourcers"),
+        inline_code_options=options("commands.interpreters", "inline_code_options"),
+        program_options=options("commands.interpreters", "program_options"),
+        preload_options=options("commands.interpreters", "preload_options"),
+        value_options=options("commands.interpreters", "value_options"),
+        subcommands=options("commands.interpreters", "subcommands"),
         posix_shells=names("commands.shells", "posix"),
         powershell_shells=names("commands.shells", "powershell"),
         cmd_shells=names("commands.shells", "cmd"),
@@ -905,7 +1116,6 @@ def _data() -> _Data:
         remote_copy=names("commands.network", "remote_copy"),
         downloaders=names("commands.network", "downloaders"),
         git_remote_subcommands=names("commands.network", "git_remote_subcommands"),
-        inline_code_options=options("commands.network", "inline_code_options"),
         inline_markers=tuple(data.section("commands.network")["inline_network_markers"]),
         output_options=options("commands.download", "output_options"),
         remote_name_options=options("commands.download", "remote_name_options"),

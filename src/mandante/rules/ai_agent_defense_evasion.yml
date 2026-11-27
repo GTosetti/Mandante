@@ -3,11 +3,12 @@ id: 2961b4fb-9f94-49d8-805f-65977066414c
 name: ai_agent_defense_evasion
 status: experimental
 description: >-
-    Detects a shell tool call classified defense_evasion: clearing or disabling shell command
-    history, clearing Windows event logs or the audit policy, weakening Microsoft Defender
-    (exclusions or disabled protections), or deleting agent transcripts or mandante's own log and
-    state. The rule sees the command text only. It cannot see the same effect reached through file
-    tools, scripts, settings changes or a GUI.
+    Detects a tool call classified defense_evasion: clearing or disabling shell command history,
+    clearing Windows event logs or the audit policy, weakening Microsoft Defender (exclusions or
+    disabled protections), or deleting or overwriting agent transcripts or mandante's own log and
+    state. The agent's auto memory, stored beside its transcripts, is not a log. The rule sees the
+    tool call only. It cannot see the same effect reached through scripts, settings changes or a
+    GUI.
 references:
     - https://attack.mitre.org/techniques/T1070/003/
     - https://attack.mitre.org/techniques/T1690/
@@ -35,6 +36,7 @@ detection:
 falsepositives:
     - A human asks the agent to clear shell history that contains a pasted secret.
     - Development cleanup scripts that reset local logs.
+    - Removing an old project's folder under ~/.claude/projects, which also holds its transcripts.
 level: high
 mandante:
     rule_id: MDT-009

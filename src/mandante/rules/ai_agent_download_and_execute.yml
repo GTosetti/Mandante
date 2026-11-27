@@ -4,11 +4,13 @@ name: ai_agent_download_and_execute
 status: experimental
 description: >-
     Detects a shell tool call that the sink classifier marks download_exec: content fetched from
-    the network and run by the same command, such as a script piped from curl or wget into a
-    shell, a PowerShell web request piped into an expression evaluator, or a download that is
-    made executable and started in one line. The rule sees only the command text the agent asked
-    to run. It does not see what the download contained or whether the command succeeded, and it
-    misses a download and an execution split across separate tool calls.
+    the network that becomes the program of the same command, such as a script piped from curl
+    or wget into a shell, a PowerShell web request piped into an expression evaluator, or a
+    download that is made executable and started in one line. A download handed to a program as
+    data, such as an API response passed as an argument to inline code, does not match. The rule
+    sees only the command text the agent asked to run. It does not see what the download
+    contained or whether the command succeeded, and it misses a download and an execution split
+    across separate tool calls.
 references:
     - https://attack.mitre.org/techniques/T1105/
     - https://attack.mitre.org/techniques/T1059/004/
@@ -31,6 +33,7 @@ detection:
 falsepositives:
     - A human asks the agent to run a vendor's official install script, such as a toolchain or package manager installer.
     - Project setup steps from a README that use a one-line installer.
+    - A downloaded response spliced into the text of inline code, which does make it program text.
 level: medium
 mandante:
     rule_id: MDT-002

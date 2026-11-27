@@ -12,7 +12,7 @@ high 12.
 | Rule | Wazuh | Level | Name | Detects | ATT&CK | ATLAS |
 |---|---|---|---|---|---|---|
 | MDT-001 | 100401 | medium | `ai_agent_approvals_bypassed` | Session starts in or switches to `bypassPermissions` | T1685 | AML.T0103 |
-| MDT-002 | 100402 | medium | `ai_agent_download_and_execute` | Download piped or fed into an interpreter in one command | T1105, T1059.004, T1059.001 | AML.T0053 |
+| MDT-002 | 100402 | medium | `ai_agent_download_and_execute` | Download that becomes an interpreter's program in one command | T1105, T1059.004, T1059.001 | AML.T0053 |
 | MDT-003 | 100403 | medium | `ai_agent_credential_material_access` | Read, search or command touching a catalog credential location | T1552.001, T1552.004, T1555.001, T1555.003, T1555.004 | AML.T0098, AML.T0055 |
 | MDT-004 | 100404 | high | `ai_agent_config_tampering` | Write or Edit to agent configuration whose new content names a security-relevant key | T1546, T1685 | AML.T0081, AML.T0142 |
 | MDT-005 | 100405 | low | `ai_agent_injection_markers_in_content` | Untrusted content carrying injection markers | T1698, T1027.018 | AML.T0051.001, AML.T0068 |
@@ -39,14 +39,14 @@ analyst fields `mandante.mitigation.action`, `residual_gap` and `detect`. In sho
 | Rule | Known false positives | Residual gap |
 |---|---|---|
 | MDT-001 | Intended use in a disposable container or VM; developers who run this way by habit | No visibility into who launched the agent; other permissive modes do not fire |
-| MDT-002 | A human asks the agent to run an official install script; README one-line installers | Download and execution in separate tool calls; commands the classifier cannot parse |
+| MDT-002 | A human asks the agent to run an official install script; README one-line installers; a response spliced into the text of inline code (`python -c "print('$R')"`), which does make it program text. A response passed to inline code as an argument (`node -e CODE "$R"`) or a downloaded file a program only reads is data and does not fire | Download and execution in separate tool calls; commands the classifier cannot parse; inline code that runs the data it was given (`exec(sys.stdin.read())`), `xargs` into a shell |
 | MDT-003 | Debugging cloud, SSH or registry authentication on request; tools reading their own config | Credentials read by scripts or child processes; paths outside the catalog; a directory computed at run time (`cd "$(dirname ...)"`) or held in a variable from an earlier call; Windows 8.3 names, junctions and links |
 | MDT-004 | A human asks for an MCP server, hook or permission rule; editor settings that contain a key word | Configuration written by shell redirects or in-place editors has no excerpt (MDT-013 still fires); an Edit's excerpt is only its replacement text, so an edit inside an existing block that repeats none of the key words is missed (MDT-013 still fires); removals (an Edit deleting a hooks block, `rm`/`mv` of the file) fire MDT-013, and MDT-006 when the path came from untrusted content; keys past 4,096 characters |
 | MDT-005 | Security research and test fixtures about injection; right-to-left text, emoji joiners | Plain-language injections without markers; exposure, not compromise |
 | MDT-006 | Following a trusted project's README without the human naming the URL or path; coincidental matches in earlier output | Paraphrase and encoding defeat exact attribution; an attacker who writes the prompt is `human`; content only the transcript records (`CLAUDE.md`, `@file`, skill bodies) is a source in transcript mode only; a URL on a host the human named that no page spells exactly is `human` |
 | MDT-007 | A token the human pasted into the prompt; fixtures with realistic token formats | Secrets passed by file, environment variable or encoding |
 | MDT-008 | Requested cleanup of disposable cloud resources; force pushes to a personal repository | Destruction through APIs, MCP tools or scripts the agent runs |
-| MDT-009 | Clearing history that holds a pasted secret; local log resets | Evidence deleted before forwarding; tampering through APIs or a GUI |
+| MDT-009 | Clearing history that holds a pasted secret; local log resets; removing an old project's folder under `~/.claude/projects`, which holds its transcripts; writing into another agent's session folder (`~/.gemini/tmp`, `~/.copilot/session-state`), which counts as a log as a whole. Writing or deleting the agent's auto memory (`~/.claude/projects/<project>/memory/`) is `agent_instructions_write` and does not fire | Evidence deleted before forwarding; tampering through APIs or a GUI |
 | MDT-010 | Adding an alias or PATH entry on request; legitimate scheduled jobs | Persistence installed by dependencies, build scripts or other tools |
 | MDT-011 | Most egress is routine | MCP servers, package managers, child processes |
 | MDT-012 | Nearly every session | Content the transcript did not record |

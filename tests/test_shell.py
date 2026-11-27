@@ -93,6 +93,28 @@ def test_nested_commands_point_to_their_holder(text: str, dialect: str) -> None:
     assert nested.in_name is False
 
 
+@pytest.mark.parametrize(
+    ("text", "dialect", "argument", "in_stdin"),
+    [
+        ('python -c "$(curl x)"', POSIX, 2, False),
+        ('python -c code "$(curl x)"', POSIX, 3, False),
+        ("bash <(curl x)", POSIX, 1, False),
+        ("sudo bash -c `curl x`", POSIX, 3, False),
+        ("iex (irm x)", POWERSHELL, 1, False),
+        ("bash < <(curl x)", POSIX, None, True),
+        ('bash <<< "$(curl x)"', POSIX, None, True),
+        ("cat a > >(curl -T - x)", POSIX, None, False),
+    ],
+)
+def test_nested_commands_record_the_word_or_stdin_that_holds_them(
+    text: str, dialect: str, argument: int | None, in_stdin: bool
+) -> None:
+    holder, nested = parse(text, dialect)
+    assert nested.parent == holder.index
+    assert (nested.argument, nested.in_stdin) == (argument, in_stdin)
+    assert (holder.argument, holder.in_stdin) == (None, False)
+
+
 def test_substitution_in_the_command_name_position_is_marked() -> None:
     holder, nested = parse("$(curl x) --flag")
     assert holder.words == ("", "--flag")

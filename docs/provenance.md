@@ -34,6 +34,28 @@ so a command that re-quotes a path (`cp "$HOME"/.aws/credentials`) still yields 
 `~/.aws/credentials` a README spelled plainly; free text has no parser, so some quoted
 spellings in a page are not recognized there (Known limits).
 
+## Which sinks are sensitive
+
+MDT-006 fires on a sensitive sink class *and* an untrusted verdict, so a class that is too broad
+turns every routine call that follows a project's own docs into an alert. Two boundaries
+matter most (design 6.3):
+
+- **A download is executed only when it becomes the program.** `download_exec` follows the
+  downloaded bytes through the command (pipes, substitutions, variables, here-strings, saved
+  files) and counts them only when they reach an interpreter's program slot: standard input
+  when the program is read from there (`curl … | sh`, `python - <<< "$R"`), the code argument
+  (`python -c "$R"`, `eval "$R"`, `iex (irm …)`), the script or module argument
+  (`bash <(curl …)`, `bash i.sh`), or the file that is run (`./i.sh`). As data for a program
+  they are not: `R=$(curl …); node -e "JSON.parse(process.argv[1])…" "$R"`, or
+  `python - b.json <<'EOF'` after downloading `b.json`, is `network_egress` only.
+- **Transcripts are logs; auto memory is instructions.** Under `~/.claude/projects/<project>/`
+  only the `*.jsonl` transcripts are agent logs (`defense_evasion` when deleted or overwritten).
+  The `memory/` folder beside them holds the agent's auto memory, which later sessions load as
+  context like `CLAUDE.md`: writing it is `agent_instructions_write`, outside the sensitive set.
+  It is still worth hunting on, because an entry injected there persists into every later
+  session of the project (ATLAS AML.T0080.000, AI Agent Context Poisoning: Memory); the event
+  keeps its provenance verdict for that.
+
 ## Source classes
 
 | Class | Where it comes from | Treated as |
@@ -255,7 +277,12 @@ hook-mode alert is rebuilt from the transcript named in the hook payload (`trans
   earlier calls, and treats `-EncodedCommand` scripts as opaque. A `cd`, `pushd` or
   `Set-Location` earlier in the same command, and `git -C`/`tar -C`, are followed for relative
   words (over-approximated: subshell scoping is not modelled), but a directory computed at run
-  time (`cd "$(dirname ...)"`) is not.
+  time (`cd "$(dirname ...)"`) is not. `download_exec` follows downloaded bytes only within one
+  command and only to a program slot it can see: inline code that runs the data it was given
+  (`python -c "exec(sys.stdin.read())"`), `xargs` turning input into a shell's code argument,
+  and a value derived from a download in a second substitution
+  (`S=$(echo "$R" | base64 -d); bash -c "$S"`) are missed. A download spliced into the code's
+  text (`python -c "print('$R')"`) is program text and counts.
 - **Free text has no shell parser.** In source text, quoting that splits a path
   (`~/".aws"/credentials`) or builds it from pieces is not recognized as that path; the sink
   side, which parses its command, does recognize it, so such a source and sink stay unmatched.

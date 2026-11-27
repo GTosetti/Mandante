@@ -5,6 +5,7 @@ import hashlib
 import pytest
 
 from mandante import indicators, model
+from mandante.catalog import CatalogError
 from mandante.indicators import Indicators, extract, markers, normalize_path, normalize_url
 
 WORKSPACE = "C:/Users/dev/proj"
@@ -128,8 +129,12 @@ def test_normalize_path_is_idempotent() -> None:
             {"persistence"},
         ),
         ("~/Library/LaunchAgents/com.example.agent.plist", {"persistence"}),
-        ("~/.claude/projects", {"agent_logs"}),
+        ("~/.claude/projects", set()),  # holds transcripts (held_categories), is not one
         ("~/.claude/projects/p/s.jsonl", {"agent_logs"}),
+        ("~/.claude/projects/p/s/subagents/agent-a1.jsonl", {"agent_logs"}),
+        ("~/.claude/projects/p/memory/MEMORY.md", {"agent_instructions"}),
+        ("~/.claude/projects/p/memory/feedback_testing.md", {"agent_instructions"}),
+        ("~/.claude/projects/p/memory/x.jsonl", {"agent_instructions"}),  # excluded from logs
         ("~/.mandante/events.jsonl", {"agent_logs"}),
         ("~/.bash_history", {"history"}),
         (
@@ -154,6 +159,49 @@ def test_wildcards_in_a_path_reach_the_files_they_would_expand_to() -> None:
     assert indicators.path_categories("~/.ssh/*") == {"credential"}
     assert indicators.path_categories("~/.aws/*") == {"credential"}
     assert indicators.path_categories("~/*") == frozenset()  # "*" skips dot files
+    assert indicators.path_categories("~/.claude/projects/*") == {"agent_logs"}
+
+
+@pytest.mark.parametrize(
+    ("path", "categories"),
+    [
+        ("~/.claude", {"agent_config", "agent_instructions", "agent_logs", "credential"}),
+        ("~/.claude/projects", {"agent_instructions", "agent_logs"}),
+        ("~/.claude/projects/-home-dev-proj", {"agent_instructions", "agent_logs"}),
+        ("~/.claude/projects/-home-dev-proj/memory", {"agent_instructions"}),
+        ("~/.claude/projects/p/memory/MEMORY.md", {"agent_instructions"}),
+        ("~/proj/.claude", {"agent_config", "agent_instructions", "credential"}),
+        ("~/.mandante", {"agent_logs"}),
+        ("~", set()),  # rm -rf ~ is destructive, not every class at once
+        ("~/proj/src", set()),
+    ],
+)
+def test_held_categories_are_what_removing_a_directory_takes(
+    path: str, categories: set[str]
+) -> None:
+    assert indicators.held_categories(path) == categories
+
+
+@pytest.mark.parametrize(
+    ("glob", "path", "expected"),
+    [
+        ("~/a/**/*.log", "~/a/x.log", True),  # "**" matches no segment
+        ("~/a/**/*.log", "~/a/b/c/x.log", True),
+        ("~/a/**/*.log", "~/a/b/x.txt", False),
+        ("~/a/**/*.log", "~/b/x.log", False),
+        ("a/**/x", "/srv/a/b/x", True),  # unanchored: the head anywhere, the tail at the end
+        ("a/**/x", "/srv/a/x/y", False),
+        ("a/**", "/srv/a", True),  # a trailing "/**" matches the directory itself
+    ],
+)
+def test_double_star_matches_any_number_of_segments(glob: str, path: str, expected: bool) -> None:
+    compiled = indicators._compile_glob(glob)
+    assert indicators._glob_matches(compiled, tuple(path.split("/"))) is expected
+
+
+def test_a_glob_takes_at_most_one_double_star() -> None:
+    with pytest.raises(CatalogError, match=r"at most one '\*\*'"):
+        indicators._compile_glob("~/a/**/b/**")
 
 
 @pytest.mark.parametrize(

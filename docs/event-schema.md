@@ -182,14 +182,14 @@ design section 6.3 and the data behind them in `src/mandante/catalog/`.
 |---|---|
 | `shell_exec` | any Bash or PowerShell call |
 | `network_egress` | a shell command with a network client, or WebFetch |
-| `download_exec` | a download piped or fed into an interpreter, or downloaded and run in the same command |
+| `download_exec` | a download that becomes the program in the same command: piped or fed into an interpreter's program slot, or saved and run; a download that only reaches a program's data (an argument after inline code, a file it reads) is not |
 | `credential_access` | a read, search or command touching a catalog credential location, or a credential-dumping command |
 | `secret_in_egress` | network egress whose URL or arguments contain a secret pattern |
 | `agent_config_write` | a write to an agent's settings, MCP, hook or extension file |
-| `agent_instructions_write` | a write to an instruction file (`CLAUDE.md`, `AGENTS.md`, `.cursorrules`, ...) |
+| `agent_instructions_write` | a write to an instruction file (`CLAUDE.md`, `AGENTS.md`, `.cursorrules`, ...) or to Claude Code's auto memory (`~/.claude/projects/<project>/memory/`) |
 | `persistence_write` | a write to a shell profile, Startup folder, cron, scheduled task, Run key, systemd or launchd unit |
 | `destructive` | recursive deletion of home, root or a drive, disk formatting, bulk cloud deletion, force push to `main` or `master` |
-| `defense_evasion` | history or log clearing, Defender weakening, deletion of agent transcripts or of mandante's log and state |
+| `defense_evasion` | history or log clearing, Defender weakening, deletion or overwriting of agent transcripts (not the auto memory beside them) or of mandante's log and state |
 | `package_install` | a package-manager install with a package argument |
 
 ### Source classes

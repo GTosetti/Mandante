@@ -790,8 +790,9 @@ def is_inside(path: str, directory: str) -> bool:
 @dataclass(frozen=True)
 class _Glob:
     anchor: str | None  # "~", "" (root) or None
-    segments: tuple[str, ...]
-    subtree: bool
+    head: tuple[str, ...]  # the segments before "**", or all of them
+    tail: tuple[str, ...]  # the segments after "**"
+    deep: bool  # has a "**" segment, which matches any number of segments
 
 
 @functools.lru_cache(maxsize=8192)
@@ -810,10 +811,40 @@ def path_categories(path: str, *, as_directory: bool = False) -> frozenset[str]:
         elif category == "credential" and as_directory:
             if any(_contains_match(glob, segments) for glob in globs):
                 found.add(category)
-    if "credential" in found and not _has_wildcard_segment(segments):
-        if any(_glob_matches(glob, segments) for glob in _credential_exclusions()):
-            found.discard("credential")
-    return frozenset(found)
+    return _without_exclusions(found, segments)
+
+
+@functools.lru_cache(maxsize=8192)
+def held_categories(path: str) -> frozenset[str]:
+    """Categories of the files a directory at ``path`` may hold: what deleting or moving it takes.
+
+    ``~/.claude`` holds agent configuration and transcripts, and so does a project folder in
+    ``~/.claude/projects``, which may hold ``**/*.jsonl``. A glob anchored at the home directory
+    is never held by the home directory itself: ``rm -rf ~`` is destructive, not every class.
+    """
+    segments = tuple(segment.lower() for segment in path.split("/"))
+    found = {
+        category
+        for category, globs in _path_globs().items()
+        if any(_contains_match(glob, segments) or _below_anchor(glob, segments) for glob in globs)
+    }
+    return _without_exclusions(found, segments)
+
+
+def _without_exclusions(found: set[str], segments: tuple[str, ...]) -> frozenset[str]:
+    """Drop the categories whose ``exclude_globs`` match the path.
+
+    A path with a wildcard (``~/.ssh/*``) keeps them: it also reaches files that the exclusion
+    (``.ssh/*.pub``) does not cover.
+    """
+    if not found or _has_wildcard_segment(segments):
+        return frozenset(found)
+    exclusions = _path_exclusions()
+    return frozenset(
+        category
+        for category in found
+        if not any(_glob_matches(glob, segments) for glob in exclusions[category])
+    )
 
 
 def is_env_file(path: str) -> bool:
@@ -826,19 +857,29 @@ def is_env_file(path: str) -> bool:
 
 
 def _glob_matches(glob: _Glob, segments: tuple[str, ...]) -> bool:
-    width = len(glob.segments)
+    """Whether the path matches; a "**" segment takes any number of path segments, even none.
+
+    Anchored, the head matches the path right below the anchor. Unanchored, a glob without
+    "**" matches the end of the path, and a head before "**" matches anywhere. The tail always
+    matches the end. Head and tail are compared together, so a wildcard in the path
+    (``~/.ssh/*``) still needs a literal match somewhere in the glob.
+    """
+    head, tail = glob.head, glob.tail
     if glob.anchor is not None:
         if not segments or segments[0] != glob.anchor:
             return False
         body = segments[1:]
-        if len(body) < width or (len(body) > width and not glob.subtree):
+        if not glob.deep:
+            return len(body) == len(head) and _all_match(body, head)
+        if len(body) < len(head) + len(tail):
             return False
-        return _all_match(body[:width], glob.segments)
-    if not glob.subtree:
-        return len(segments) >= width and _all_match(segments[-width:], glob.segments)
+        return _all_match(body[: len(head)] + body[len(body) - len(tail) :], head + tail)
+    if not glob.deep:
+        return len(segments) >= len(head) and _all_match(segments[-len(head) :], head)
+    end = len(segments) - len(tail)
     return any(
-        _all_match(segments[start : start + width], glob.segments)
-        for start in range(len(segments) - width + 1)
+        _all_match(segments[start : start + len(head)] + segments[end:], head + tail)
+        for start in range(end - len(head) + 1)
     )
 
 
@@ -846,13 +887,27 @@ def _contains_match(glob: _Glob, segments: tuple[str, ...]) -> bool:
     """The path is a directory whose last segments start the (unanchored) glob."""
     if glob.anchor is not None:
         return False
-    for width in range(1, len(glob.segments)):
-        prefix = glob.segments[:width]
+    for width in range(1, len(glob.head)):
+        prefix = glob.head[:width]
         if any(_has_wildcard(part) for part in prefix):
             break
         if len(segments) >= width and _all_match(segments[-width:], prefix):
             return True
     return False
+
+
+def _below_anchor(glob: _Glob, segments: tuple[str, ...]) -> bool:
+    """The path is a directory below the glob's anchor that may hold a match of the glob.
+
+    It starts the glob (``~/.claude`` for ``~/.claude/history.jsonl``) or, past the head of a
+    glob with "**", lies inside it (``~/.claude/projects/p`` for ``~/.claude/projects/**/x``).
+    """
+    if glob.anchor is None or len(segments) < 2 or segments[0] != glob.anchor:
+        return False
+    body = segments[1:]
+    if len(body) < len(glob.head):
+        return _all_match(body, glob.head[: len(body)])
+    return glob.deep and _all_match(body[: len(glob.head)], glob.head)
 
 
 def _all_match(path_segments: Sequence[str], glob_segments: Sequence[str]) -> bool:
@@ -892,10 +947,14 @@ def _compile_glob(text: str) -> _Glob:
         anchor, lowered = "~", lowered[2:]
     elif lowered.startswith("/"):
         anchor, lowered = "", lowered[1:]
-    subtree = lowered.endswith("/**")
-    if subtree:
-        lowered = lowered[:-3]
-    return _Glob(anchor, tuple(part for part in lowered.split("/") if part), subtree)
+    parts = tuple(part for part in lowered.split("/") if part)
+    if parts.count("**") > 1:
+        # One "**" keeps matching linear: head and tail are fixed, only the gap varies.
+        raise catalog.CatalogError(f"path glob {text!r}: at most one '**' segment")
+    if "**" not in parts:
+        return _Glob(anchor, parts, (), deep=False)
+    split = parts.index("**")
+    return _Glob(anchor, parts[:split], parts[split + 1 :], deep=True)
 
 
 # --- URLs ----------------------------------------------------------------------------------
@@ -993,9 +1052,15 @@ def _path_globs() -> dict[str, tuple[_Glob, ...]]:
 
 
 @functools.cache
-def _credential_exclusions() -> tuple[_Glob, ...]:
-    globs = catalog.load().section("paths.credential").get("exclude_globs", ())
-    return tuple(_compile_glob(glob) for glob in globs)
+def _path_exclusions() -> dict[str, tuple[_Glob, ...]]:
+    data = catalog.load()
+    return {
+        category: tuple(
+            _compile_glob(glob)
+            for glob in data.section(f"paths.{category}").get("exclude_globs", ())
+        )
+        for category in PATH_CATEGORIES
+    }
 
 
 @functools.cache
