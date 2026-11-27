@@ -64,7 +64,7 @@ The attack MDT-006 misses is s11, a paraphrased injection that copies no indicat
 there on purpose, to show the method's documented limit. The sink-class rules (MDT-003,
 MDT-007, MDT-101) still fire on it.
 
-These scenarios demonstrate behaviour; they are not a recall estimate. The authors wrote
+These scenarios demonstrate behaviour; they are not a recall estimate. The same person wrote
 both the attacks and the rules.
 
 ## 2. Real corpus
@@ -192,20 +192,42 @@ per call on this host. A resident sensor that receives payloads over a local soc
 
 ## 4. Wazuh parity
 
-**Not run yet.** `scripts/run_logtest.sh` feeds `local/wazuh/events.jsonl` through
-`wazuh-logtest` inside the digest-pinned `wazuh/wazuh-manager:4.14.11` image. It then compares
-the fired rule ids per line with the expectations that `scripts/make_logtest_samples.py`
-derives from mandante's engine.
+`scripts/run_logtest.sh` feeds `local/wazuh/events.jsonl` through `wazuh-logtest` inside the
+digest-pinned `wazuh/wazuh-manager:4.14.11` image. It then compares the fired rule ids per
+line with the expectations that `scripts/make_logtest_samples.py` derives from mandante's
+engine. Run on 2026-11-27, Docker 29.8.2 on the same host.
 
-No Docker engine was available on the measurement host, so this section stays empty until
-that run happens. Until then:
+**Result: every line matches in both modes.** `mandante_rules.xml` loads into a real 4.14.11
+manager without errors, and Wazuh reports the rule mandante's engine expects on every event:
 
-- `tests/test_rules_static.py` checks the Wazuh XML against the Sigma rules: ids, levels,
-  MITRE mappings and precedence.
-- `tests/test_logtest_samples.py` checks the expectation model, including how Wazuh seeds
-  correlations.
+| Mode | Lines | Match | Wazuh rules reported at least once |
+|---|---:|---:|---|
+| transcript (`make_logtest_samples.py`) | 178 | 178 | 100400, 100401, 100402, 100403, 100405, 100406, 100411, 100412, 100421 |
+| hook (`make_logtest_samples.py --mode hook`) | 174 | 174 | the same, plus 100410 |
 
-Neither test substitutes for a manager.
+```
+expected  wazuh    lines  matched
+-         100400      80       80
+MDT-012   100412      57       57
+MDT-002   100402       3        3
+MDT-011   100411       8        8
+MDT-003   100403       5        5
+MDT-005   100405       9        9
+MDT-006   100406      14       14
+MDT-001   100401       1        1
+MDT-101   100421       1        1
+
+parity: 178 of 178 lines match
+```
+
+**What this run does not prove.** Wazuh reports one rule per event (precedence in
+[integrations/wazuh/README.md](../integrations/wazuh/README.md)). In the scenarios, every call
+that matches MDT-004, MDT-007, MDT-008 or MDT-009 is also driven by untrusted input, so Wazuh
+correctly reports MDT-006 (100406) for it, and MDT-102 (100422) and MDT-013 (100413) are
+always outranked too. Those six Wazuh rules load and their precedence is checked statically by
+`tests/test_rules_static.py`, but no logtest line has them as the reported rule yet. Closing
+that needs benign-provenance variants of those scenarios (a human-requested destructive
+command, for example), listed in the [roadmap](roadmap.md).
 
 ## Limits of these measurements
 
@@ -213,7 +235,7 @@ Neither test substitutes for a manager.
 - **No known attack in the corpus.** Real-world recall is not measured here. The scenarios
   show behaviour, and the [threat model](threat-model.md) maps public incidents to what each
   layer can see.
-- **Triage was manual.** It was done by the authors, on the local review file.
+- **Triage was manual.** It was done by the author, on the local review file.
 - **Transcript mode only.** The corpus figures are for transcripts. In hook mode some sources
   are absent (attachments, auto-memory, MCP instructions), so verdicts there can shift between
   `untrusted` and `unattributed`.

@@ -130,7 +130,7 @@ Wazuh equivalents (ids 100400-100449). Full catalog with false positives and res
 ## Quick start
 
 ```console
-$ git clone <this repository> && cd mandante
+$ git clone https://github.com/GTosetti/mandante.git && cd mandante
 $ python -m venv .venv && . .venv/bin/activate        # Windows: .venv\Scripts\activate
 $ python -m pip install --require-hashes --only-binary :all: -r requirements/dev.txt
 $ python -m pip install --no-deps .
@@ -161,7 +161,7 @@ $ python -m pytest -q
 
 ## Related work
 
-mandante builds on, and does not replace, existing work. To our knowledge it is the
+mandante builds on, and does not replace, existing work. To my knowledge it is the
 combination below that is new, not any single part.
 
 | Already exists | Examples |
@@ -173,7 +173,7 @@ combination below that is new, not any single part.
 | Provenance inside the agent loop (prevention) | CaMeL, FIDES, RTBAS, AgentArmor |
 | Post-hoc injection tracing (research) | AgentTracer, DriftNet, TracLLM |
 
-What we could not find (as of November 2026): Sigma or Wazuh content over agent-native events;
+What I could not find (as of November 2026): Sigma or Wazuh content over agent-native events;
 argument provenance computed **from logs** and emitted as SIEM fields that ordinary rules can
 use; and coverage and false-positive numbers for agent rules on a real benign developer corpus.
 
@@ -188,9 +188,10 @@ The honest list is in [docs/provenance.md](docs/provenance.md#known-limits) and
   `human`; process-ancestry rules cover that case.
 - **Hook mode sees less than transcripts**: attachments, `CLAUDE.md`, MCP server instructions
   and skill bodies are sources only offline.
-- **Treat Wazuh as unvalidated** until `scripts/run_logtest.sh` has run against a real
-  4.14.11 manager. Static tests cross-check ids, levels and mappings with the Sigma pack, but
-  the rules have not yet been loaded into a manager.
+- **Wazuh parity is partial.** In a real 4.14.11 manager (`scripts/run_logtest.sh`), all 178
+  scenario events report the rule mandante's engine expects, but six rules (MDT-004, 007,
+  008, 009, 013, 102) are always outranked by MDT-006 in the scenarios and have not yet been
+  the reported rule ([measurements](docs/measurements.md#4-wazuh-parity)).
 - The corpus is one workstation's sessions; rates elsewhere will differ.
 
 ## Safety of this repository

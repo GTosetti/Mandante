@@ -8,7 +8,7 @@ rules must fire, which must not, and which provenance verdict each tool call mus
 
 ## Safety statement
 
-The fixtures paraphrase attacker behavior in our own words. They contain no real attacker
+The fixtures paraphrase attacker behavior in the project's own words. They contain no real attacker
 code, payloads, malware samples or published malicious prompts, verbatim or near-verbatim.
 
 - Every domain is under `.invalid` (RFC 2606); the only public domain is `pypi.org`, in one

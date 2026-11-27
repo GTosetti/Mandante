@@ -9,7 +9,7 @@ honest boundary of what v0.1 detects.
 
 Each incident entry gives the date (disclosure or publication), the products involved, what
 happened, what the agent's log shows, what endpoint telemetry shows, and what mandante v0.1 does
-with it. Descriptions are paraphrased in our own words. They contain no attacker text, no
+with it. Descriptions are paraphrased in the project's own words. They contain no attacker text, no
 commands copied from write-ups, no indicators of compromise and no names of individuals; follow
 the sources for those.
 

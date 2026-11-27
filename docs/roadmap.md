@@ -179,8 +179,10 @@ and measured Falco's default rules near chance (AUROC 0.565 and 0.572). Its data
 
 ## Smaller items
 
-- Confirm the open Wazuh questions (array presentation, sibling order, MITRE enrichment for
-  ATT&CK v19 and v20 ids) in a running 4.14 manager ([Wazuh README](../integrations/wazuh/README.md)).
+- Make the six Wazuh rules that MDT-006 always outranks in the scenarios (100404, 100407,
+  100408, 100409, 100413, 100422) the reported rule of at least one logtest line, with
+  human-directed variants of those scenarios, and add a scenario that interleaves two sessions
+  to test seed hiding ([measurements](measurements.md#4-wazuh-parity)).
 - Chain each event line to the previous one with a hash, so local tampering before shipping
   is detectable.
 - Re-run the adapter tests against new Claude Code releases: the transcript format is

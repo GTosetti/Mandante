@@ -656,7 +656,7 @@ Supported (everything else is rejected at load time with a clear error):
   `.invalid` host; gitleaks runs clean before publishing.
 - **No real malware, ever (hard rule, after a Defender incident during research).** No real
   sample, payload, malicious prompt or attacker code is downloaded, stored, quoted or executed —
-  not in the repo, not in scratch space. Scenarios paraphrase attacker behavior in our own words
+  not in the repo, not in scratch space. Scenarios paraphrase attacker behavior in the project's own words
   with inert canary values; they never reproduce a published malicious prompt or script verbatim
   (verbatim text is what AV signatures match, e.g. `Trojan:JS/S1ngularity.A!MTB` fired on a
   saved copy of a vendor write-up). Implementers work without network access. The author's host runs

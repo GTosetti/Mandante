@@ -140,18 +140,29 @@ The repository's automated check (design section 9.4) turns every fixture into l
 with `scripts/make_logtest_samples.py` and runs it in `wazuh/wazuh-manager:4.14.11` with
 `scripts/run_logtest.sh`.
 
-## Not yet confirmed in a running manager
+## Checked in a running manager
 
-The rules were written from the Wazuh 4.14 documentation and analysisd's documented behaviour.
-These points need the logtest run to confirm:
+`scripts/run_logtest.sh` ran against `wazuh/wazuh-manager:4.14.11` on 2026-11-27: 178 of 178
+transcript-mode lines and 174 of 174 hook-mode lines report the expected rule
+([measurements](../docs/measurements.md#4-wazuh-parity)). That run settles:
 
-- the evaluation order of sibling rules (descending level, then file order);
-- that a seed event is not reused after a correlation alert;
+- **Sibling order and precedence**, for the rules the scenarios make reportable: every event
+  reports the rule the precedence above predicts.
+- **Array fields**: the patterns match the json decoder's presentation of
+  `mandante.sink.classes` and the other array fields.
+- **Correlation seeding within a session**: MDT-101 (100421) fires once, where the model
+  predicts, and never from a read already reported as 100406.
+- **ATT&CK v19 and v20 ids are missing from the MITRE database bundled with 4.14.11.**
+  analysisd loads the rules but warns `Mitre Technique ID '<id>' not found in database` for
+  T1027.018, T1685, T1698 and T1700 (T1690 is on rules no scenario reports), and the alert's
+  `rule.mitre.technique` lists only the ids it knows. Search on `rule.mitre.id`, which keeps
+  every id, or on the `mandante` group.
+
+Still open:
+
+- six rules (100404, 100407, 100408, 100409, 100413, 100422) are always outranked in the
+  scenarios and have not been the reported rule of any logtest line;
 - that a seed already used by a correlation hides older unused seeds of other sessions (100421
   and 100422), because the seed lists are global and the used-seed check comes before
   `same_field` (the expected rules of `make_logtest_samples.py` assume it; the committed
-  scenarios never interleave sessions, so run_logtest.sh does not exercise it yet);
-- how the json decoder presents array fields to `<field>` (the patterns work for both forms);
-- ATT&CK v19 and v20 ids (T1685, T1690, T1698, T1700) may be missing from the MITRE database
-  bundled with Wazuh 4.14, in which case analysisd warns at start-up and the alert's
-  `rule.mitre` lacks them.
+  scenarios never interleave sessions, so run_logtest.sh does not exercise it yet).
