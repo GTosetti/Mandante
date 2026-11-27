@@ -146,9 +146,8 @@ A `PreToolUse` hook can deny a call
 ([hooks reference](https://code.claude.com/docs/en/hooks)), so mandante could ask or deny
 when a sensitive sink has verdict `untrusted`. Doing it well means choosing fail-closed or
 fail-open per class, meeting a latency budget that the measured overhead supports, and
-accepting the false-positive rate of the benign-corpus measurement (`mandante measure corpus`;
-not yet published) as a cost the user
-pays in prompts. Inline guards already take this path (Taintwatch, TaintTrail, Sage,
+accepting the false-positive rate of the benign-corpus measurement (0.41 MDT-006 alerts per
+1,000 tool calls in [measurements.md](measurements.md)) as a cost the user pays in prompts. Inline guards already take this path (Taintwatch, TaintTrail, Sage,
 Prempti); mandante would stay detection-first and offer `ask` with the provenance explanation,
 never a silent deny.
 
@@ -187,3 +186,11 @@ and measured Falco's default rules near chance (AUROC 0.565 and 0.572). Its data
 - Re-run the adapter tests against new Claude Code releases: the transcript format is
   internal and changes between versions.
 - Measure the benign corpus on more than one developer's sessions.
+- A resident sensor that receives hook payloads over a local socket, to cut the per-call cost
+  of starting Python (p50 221 ms per hook process on the Windows measurement host; see
+  [measurements.md](measurements.md#3-throughput-and-hook-latency)).
+- Close the two corpus false-positive classes in
+  [measurements.md](measurements.md#triage-of-the-15-remaining-mdt-006-alerts): context paths
+  held in shell variables, and hostnames extracted from dot-file names.
+- Require `mandante.provenance.untrusted` on MDT-101's first step, or lower it, after the
+  corpus run showed 195 alerts in 6 benign sessions.

@@ -69,9 +69,8 @@ Both rules run on the same data so the difference can be measured (design sectio
 counts of MDT-006 against MDT-102 on the benign corpus, and per scenario in the coverage
 matrix. Nearly every session reads untrusted content (files, command output) before acting, so
 MDT-102 is expected to fire on most sessions that do anything sensitive. MDT-102 is low and is
-not meant to be deployed as an alert. The corpus comparison has not been published yet; it is
-produced by `mandante measure corpus` (aggregates only) and will be committed as
-`docs/measurements.md`.
+not meant to be deployed as an alert. On the real corpus MDT-006 raised 15 alerts and MDT-102
+107, over the same 36,203 tool calls ([measurements.md](measurements.md#2-real-corpus)).
 
 ## Helper rules
 

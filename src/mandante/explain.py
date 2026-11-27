@@ -27,14 +27,15 @@ VALUE_CHARS = 200
 ELLIPSIS = "..."
 
 _VERDICTS = {
-    "untrusted": "untrusted: an indicator came from untrusted content and the human never"
-    " named one of its kind",
+    "untrusted": "untrusted: an indicator came from untrusted content, and the human named"
+    " none of the indicators",
     "human": "human-directed: the human named the indicators in a prompt",
     "mixed": "mixed: the human named some indicators, untrusted content supplied others",
     "delegated": "delegated: the indicators appear only in the task the parent agent wrote",
     "unattributed": "unattributed: no earlier content holds the indicators (the model chose them)",
     "none": "none: the arguments name nothing specific to trace",
-    "skipped": "skipped: the sensor ran out of time before computing provenance",
+    "skipped": "skipped: the sensor could not compute provenance"
+    " (mandante.provenance.skip_reason says why)",
 }
 _ATTRIBUTIONS = {
     "human": "human-directed",

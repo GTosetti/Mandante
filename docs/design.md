@@ -604,11 +604,10 @@ Supported (everything else is rejected at load time with a clear error):
    difference.
 2. **Benign corpus** (local, never committed): alerts per rule, per 1,000 tool calls and per
    session; provenance verdict distribution; **MDT-006 vs MDT-102 firing counts on the same
-   data**; manual classification of every MDT-006/007/008/009 alert and a sample of 25 for the
-   others (classification labels: `true_risky` = genuinely risky even if benign intent,
-   `benign_expected`, `false_positive`). Only aggregates are committed to `docs/measurements.md`
-   (not yet produced: it is written once the corpus run is done; until then the docs that cite
-   it say the results are pending).
+   data**; manual classification of every MDT-006/007/008/009 alert and the dominant patterns of
+   the others (classification labels: `true_risky` = genuinely risky even if benign intent,
+   `benign_expected`, `false_positive`). Only aggregates are committed, in
+   [measurements.md](measurements.md).
 3. **Mode parity**: transcript vs hook replay of every scenario → identical verdicts.
 4. **Wazuh parity**: every fixture event through `wazuh-logtest` (4.14.11 container) → the Wazuh
    rule that fires equals the Sigma rule that fires (correlations tested as sequences in one

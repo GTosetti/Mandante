@@ -167,7 +167,11 @@ provenance would miss the source.
 Every hook event starts one Python process: about two per tool call and one per prompt. The
 cost is interpreter start-up and imports plus one append to the events file; provenance is a
 set lookup against the session's state file. `mandante measure throughput --spawn N` measures
-p50 and p95 milliseconds per invocation on your host; published figures are pending.
+p50 and p95 milliseconds per invocation on your host. On the Windows measurement host a hook
+process took p50 221 ms and p95 271 ms, of which about 57 ms is interpreter start-up and most
+of the rest is cold standard-library imports; the in-process handler itself took p50 3.9 ms
+([measurements.md](../../docs/measurements.md#3-throughput-and-hook-latency)). Expect roughly
+half a second per tool call on a similar host.
 
 ## Hook mode versus transcripts
 
