@@ -1,0 +1,3 @@
+# Reviewed: UNKNOWN_SECRET in tests/test_hook.py is a synthetic 32-character value that
+# deliberately carries no canary marker (the test needs a secret no catalog pattern knows).
+67e3180a79b032e983ee3d870e3838595d2fe425:tests/test_hook.py:generic-api-key:301
