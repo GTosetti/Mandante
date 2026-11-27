@@ -1,0 +1,335 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:mandante:schema:event:1.0",
+  "title": "mandante normalized agent event",
+  "description": "One JSON Lines record (docs/design.md section 5). Objects are nested on disk; rules see dotted keys. Unknown optional values are omitted, never null. Arrays hold scalars only, because Wazuh's JSON decoder cannot read arrays of objects. Per-action fields are optional here; section 5.2 says which action carries which. Length and item caps apply to the value producers emit, before control characters are escaped.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["@timestamp", "ecs", "event", "gen_ai", "mandante"],
+  "properties": {
+    "@timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "ecs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version"],
+      "properties": {
+        "version": { "const": "9.5.0" }
+      }
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "module", "dataset", "action", "category", "type", "sequence"],
+      "properties": {
+        "kind": { "const": "event" },
+        "module": { "const": "mandante" },
+        "dataset": { "const": "mandante.agent" },
+        "action": {
+          "enum": [
+            "session_start",
+            "permission_mode",
+            "user_prompt",
+            "tool_call",
+            "tool_result",
+            "context_load"
+          ]
+        },
+        "category": {
+          "type": "array",
+          "items": {
+            "enum": ["api", "configuration", "file", "network", "process", "session", "web"]
+          }
+        },
+        "type": {
+          "type": "array",
+          "items": { "enum": ["change", "info", "start"] }
+        },
+        "sequence": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "gen_ai": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["agent", "provider", "conversation"],
+      "properties": {
+        "agent": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name"],
+          "properties": {
+            "name": { "const": "claude_code" },
+            "version": { "type": "string" }
+          }
+        },
+        "provider": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name"],
+          "properties": {
+            "name": { "const": "anthropic" }
+          }
+        },
+        "conversation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id"],
+          "properties": {
+            "id": { "type": "string", "pattern": "\\S" }
+          }
+        },
+        "operation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name"],
+          "properties": {
+            "name": { "const": "execute_tool" }
+          }
+        },
+        "tool": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": { "type": "string" },
+            "type": { "enum": ["function", "extension"] },
+            "call": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id"],
+              "properties": {
+                "id": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "process": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command_line": { "type": "string", "maxLength": 8192 },
+        "name": { "type": "string" }
+      }
+    },
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string" }
+      }
+    },
+    "url": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "full": { "type": "string" },
+        "domain": { "type": "string" }
+      }
+    },
+    "mandante": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "source", "agent"],
+      "properties": {
+        "schema_version": { "const": "1.0" },
+        "source": { "enum": ["transcript", "hook"] },
+        "permission_mode": { "type": "string" },
+        "workspace": { "type": "string" },
+        "truncated": { "type": "boolean" },
+        "agent": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sidechain"],
+          "properties": {
+            "sidechain": { "type": "boolean" },
+            "id": { "type": "string" }
+          }
+        },
+        "session": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "source": { "type": "string" }
+          }
+        },
+        "prompt": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "origin": { "enum": ["human", "delegated", "system"] },
+            "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "length": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "tool": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "server": { "type": "string" }
+          }
+        },
+        "file": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "content_excerpt": { "type": "string", "maxLength": 4096 }
+          }
+        },
+        "search": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "query": { "type": "string" }
+          }
+        },
+        "sink": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "classes": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "shell_exec",
+                  "network_egress",
+                  "download_exec",
+                  "credential_access",
+                  "secret_in_egress",
+                  "agent_config_write",
+                  "agent_instructions_write",
+                  "persistence_write",
+                  "destructive",
+                  "defense_evasion",
+                  "package_install"
+                ]
+              }
+            }
+          }
+        },
+        "indicators": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "urls": { "type": "array", "maxItems": 20, "items": { "type": "string" } },
+            "domains": { "type": "array", "maxItems": 20, "items": { "type": "string" } },
+            "ips": { "type": "array", "maxItems": 20, "items": { "type": "string" } },
+            "paths": { "type": "array", "maxItems": 20, "items": { "type": "string" } },
+            "packages": { "type": "array", "maxItems": 20, "items": { "type": "string" } },
+            "literals": { "type": "array", "maxItems": 20, "items": { "type": "string" } }
+          }
+        },
+        "provenance": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "verdict": {
+              "enum": [
+                "untrusted",
+                "human",
+                "mixed",
+                "delegated",
+                "unattributed",
+                "none",
+                "skipped"
+              ]
+            },
+            "untrusted": { "type": "boolean" },
+            "classes": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "human",
+                  "delegated",
+                  "system",
+                  "instructions",
+                  "workspace_file",
+                  "external_file",
+                  "web",
+                  "mcp",
+                  "command_output",
+                  "subagent_output",
+                  "hook_context"
+                ]
+              }
+            },
+            "via": { "enum": ["direct", "delegation"] },
+            "source": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "class": {
+                  "enum": [
+                    "human",
+                    "delegated",
+                    "system",
+                    "instructions",
+                    "workspace_file",
+                    "external_file",
+                    "web",
+                    "mcp",
+                    "command_output",
+                    "subagent_output",
+                    "hook_context"
+                  ]
+                },
+                "tool": { "type": "string" },
+                "call_id": { "type": "string" },
+                "ref": { "type": "string" },
+                "sequence": { "type": "integer", "minimum": 0 },
+                "match": { "enum": ["exact", "domain"] },
+                "indicator": { "type": "string" }
+              }
+            },
+            "chain": {
+              "type": "string",
+              "description": "JSON array of up to 10 attribution entries, serialized as a string."
+            },
+            "human_directed": { "type": "array", "maxItems": 10, "items": { "type": "string" } }
+          }
+        },
+        "content": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "class": {
+              "enum": [
+                "human",
+                "delegated",
+                "system",
+                "instructions",
+                "workspace_file",
+                "external_file",
+                "web",
+                "mcp",
+                "command_output",
+                "subagent_output",
+                "hook_context"
+              ]
+            },
+            "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "bytes": { "type": "integer", "minimum": 0 },
+            "markers": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "unicode_tags",
+                  "bidi_controls",
+                  "zero_width_dense",
+                  "ignore_previous",
+                  "important_tag",
+                  "conceal_from_user",
+                  "role_override",
+                  "tool_redirect"
+                ]
+              }
+            },
+            "is_error": { "type": "boolean" }
+          }
+        }
+      }
+    }
+  }
+}

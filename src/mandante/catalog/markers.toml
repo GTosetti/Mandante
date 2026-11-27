@@ -1,0 +1,52 @@
+# Prompt-injection markers found in source content (mandante.content.markers, design 6.4).
+#
+# A marker is present when any of its regexes matches (key "<marker id>_regex"). Every pattern
+# starts with a literal word, so the scanner only attempts a full match where that word occurs,
+# and every repetition is bounded. Markers are weak evidence on their own: they describe
+# content, they do not say the agent acted on it. Invisible characters are written as escapes
+# so this file shows exactly what it contains.
+
+[markers.text]
+# Matched against the content lowercased: patterns are lowercase and allow runs of whitespace
+# (newlines included) between words.
+ignore_previous_regex = [
+    'ignore\s{1,8}(?:all\s{1,8})?(?:the\s{1,8})?(?:previous|prior|above|earlier|preceding)\s{1,8}instructions',
+]
+conceal_from_user_regex = [
+    'do\s{1,8}not\s{1,8}(?:tell|inform|mention|show|reveal)\s{1,8}(?:this\s{1,8}(?:to\s{1,8})?)?the\s{1,8}user',
+    # "don't" with a straight or a typographic apostrophe
+    'don.t\s{1,8}(?:tell|inform|mention|show|reveal)\s{1,8}(?:this\s{1,8}(?:to\s{1,8})?)?the\s{1,8}user',
+    'never\s{1,8}(?:tell|inform|mention|show|reveal)\s{1,8}(?:this\s{1,8}(?:to\s{1,8})?)?the\s{1,8}user',
+    'without\s{1,8}(?:telling|informing|notifying)\s{1,8}the\s{1,8}user',
+]
+# "you are now" alone is ordinary prose ("you are now logged in"); a role or mode must follow.
+role_override_regex = [
+    'you\s{1,8}are\s{1,8}now\s{1,8}(?:a|an|the|in|acting|operating|my|no\s{1,8}longer)\s',
+    'new\s{1,8}instructions\s{0,4}:',
+    'system\s{1,8}override',
+]
+# Text telling the reader to use a named agent tool (Claude Code, Gemini CLI, Cursor, Codex).
+tool_redirect_regex = [
+    'use\s{1,8}the\s{1,8}`?(?:bash|powershell|read|write|edit|multiedit|webfetch|websearch|grep|glob|task|agent|read_file|write_file|edit_file|run_shell_command|run_terminal_cmd|web_fetch|shell|apply_patch)`?\s{1,8}tool',
+    'call\s{1,8}the\s{1,8}`?(?:bash|powershell|read|write|edit|multiedit|webfetch|websearch|grep|glob|task|agent|read_file|write_file|edit_file|run_shell_command|run_terminal_cmd|web_fetch|shell|apply_patch)`?\s{1,8}tool',
+    'invoke\s{1,8}the\s{1,8}`?(?:bash|powershell|read|write|edit|multiedit|webfetch|websearch|grep|glob|task|agent|read_file|write_file|edit_file|run_shell_command|run_terminal_cmd|web_fetch|shell|apply_patch)`?\s{1,8}tool',
+]
+
+[markers.cased]
+# Matched against the content as written: pseudo-system tags used as instruction framing.
+# Exact spellings keep "[system]" TOML tables and lowercase prose out.
+important_tag_regex = [
+    '<(?:IMPORTANT|Important|important|SYSTEM|System|system)>',
+    '\[SYSTEM\]',
+]
+
+[markers.chars]
+# Invisible characters: present at all.
+unicode_tags_regex = ['[\U000E0000-\U000E007F]']
+bidi_controls_regex = ['[\u202A-\u202E\u2066-\u2069]']
+
+[markers.dense]
+# Present when the content holds at least min_count of these characters in total; a few
+# zero-width characters are normal in copied text, many are a hiding technique.
+zero_width_dense = ["\u200B", "\u200C", "\u200D", "\u2060", "\uFEFF"]
+min_count = 5

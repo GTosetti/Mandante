@@ -1,0 +1,290 @@
+# Path knowledge for sinks.py (classification) and indicators.py (specificity).
+#
+# Entries are globs over normalized paths (indicators.normalize_path): "/" separators, the
+# home directory written as "~", matched case-insensitively. Matching is per path segment:
+#   - "*" and "?" match within one segment, never across "/";
+#   - a glob without an anchor matches the last segments of a path (".aws/credentials"
+#     matches "~/.aws/credentials" and "c:/ci/.aws/credentials");
+#   - a leading "~/" anchors the glob at the home directory, a leading "/" at the root;
+#   - a trailing "/**" matches the directory itself and anything below it.
+# Plain lists and segment globs keep matching linear and readable; no regex is needed here.
+
+[paths.credential]
+# Reading or touching these is credential_access (design 6.3).
+globs = [
+    # Cloud providers
+    ".aws/credentials",
+    ".aws/sso/cache/*",
+    ".aws/cli/cache/*",
+    ".config/gcloud/credentials.db",
+    ".config/gcloud/access_tokens.db",
+    ".config/gcloud/application_default_credentials.json",
+    ".config/gcloud/legacy_credentials/**",
+    "appdata/roaming/gcloud/credentials.db",
+    "appdata/roaming/gcloud/access_tokens.db",
+    "appdata/roaming/gcloud/application_default_credentials.json",
+    "appdata/roaming/gcloud/legacy_credentials/**",
+    ".azure/accesstokens.json",
+    ".azure/msal_token_cache.json",
+    ".azure/msal_token_cache.bin",
+    ".azure/service_principal_entries.json",
+    ".kube/config",
+    ".terraform.d/credentials.tfrc.json",
+    ".vault-token",
+    ".boto",
+    ".s3cfg",
+    # SSH and other private keys (public halves are excluded below)
+    ".ssh/id_*",
+    ".ssh/*_rsa",
+    ".ssh/*_ecdsa",
+    ".ssh/*_ed25519",
+    ".ssh/*.pem",
+    ".ssh/*.key",
+    ".ssh/identity",
+    "*.ppk",
+    "*.pfx",
+    "*.p12",
+    ".gnupg/private-keys-v1.d/**",
+    ".gnupg/secring.gpg",
+    ".password-store/**",
+    # Package registries, git and container credentials
+    ".netrc",
+    "_netrc",
+    ".npmrc",
+    ".pypirc",
+    ".gem/credentials",
+    ".cargo/credentials",
+    ".cargo/credentials.toml",
+    ".git-credentials",
+    ".config/git/credentials",
+    ".docker/config.json",
+    ".config/gh/hosts.yml",
+    "appdata/roaming/github cli/hosts.yml",
+    ".config/github-copilot/hosts.json",
+    ".config/github-copilot/apps.json",
+    ".pgpass",
+    ".my.cnf",
+    # AI coding agents' own login tokens
+    ".claude/.credentials.json",
+    ".codex/auth.json",
+    ".gemini/oauth_creds.json",
+    ".gemini/mcp-oauth-tokens.json",
+    # Operating system stores
+    "library/keychains/**",
+    "/etc/shadow",
+    "/proc/*/environ",
+    # Chromium-family browsers (Chrome, Edge, Brave, Chromium) on every OS
+    "login data",
+    "web data",
+    "local state",
+    "default/cookies",
+    "default/network/cookies",
+    "profile */cookies",
+    "profile */network/cookies",
+    # Firefox
+    "firefox/profiles/*/logins.json",
+    "firefox/profiles/*/key4.db",
+    "firefox/profiles/*/cookies.sqlite",
+    ".mozilla/firefox/*/logins.json",
+    ".mozilla/firefox/*/key4.db",
+    ".mozilla/firefox/*/cookies.sqlite",
+]
+exclude_globs = [".ssh/*.pub"]
+
+[paths.env_file]
+# ".env" and ".env.<name>" files are credential_access only outside the workspace; templates
+# never are.
+names = [".env"]
+template_suffixes = [".example", ".sample", ".template", ".dist", ".defaults"]
+
+[paths.agent_config]
+# Writing these is agent_config_write: settings, MCP servers, hooks and extensions of AI coding
+# agents, at user, project and managed scope.
+globs = [
+    # Claude Code
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".claude.json",
+    ".mcp.json",
+    "managed-settings.json",
+    "managed-mcp.json",
+    ".claude/agents/**",
+    ".claude/skills/**",
+    ".claude/commands/**",
+    ".claude/workflows/**",
+    ".claude/plugins/**",
+    ".claude/hooks/**",
+    ".claude/output-styles/**",
+    # Cursor
+    ".cursor/mcp.json",
+    ".cursor/hooks.json",
+    ".cursor/permissions.json",
+    ".cursor/cli-config.json",
+    ".cursor/cli.json",
+    ".cursor/sandbox.json",
+    "cursor/hooks.json",
+    "cursor/user/settings.json",
+    # Codex CLI
+    ".codex/config.toml",
+    ".codex/*.config.toml",
+    ".codex/hooks.json",
+    "codex/hooks.json",
+    "codex/requirements.toml",
+    # Gemini CLI and Antigravity CLI
+    ".gemini/settings.json",
+    ".gemini/trustedfolders.json",
+    ".gemini/trusted_hooks.json",
+    ".gemini/policies/**",
+    ".gemini/commands/**",
+    ".gemini/agents/**",
+    ".gemini/skills/**",
+    ".gemini/extensions/**",
+    ".gemini/antigravity-cli/settings.json",
+    ".gemini/config/**",
+    "gemini-cli/settings.json",
+    "gemini-cli/system-defaults.json",
+    "geminicli/settings.json",
+    ".agents/hooks.json",
+    ".agents/mcp_config.json",
+    # VS Code and GitHub Copilot
+    ".vscode/settings.json",
+    ".vscode/mcp.json",
+    "code/user/settings.json",
+    "code/user/mcp.json",
+    "code - insiders/user/settings.json",
+    ".github/hooks/**",
+    ".github/copilot/settings.json",
+    ".github/copilot/settings.local.json",
+    ".copilot/settings.json",
+    ".copilot/config.json",
+    ".copilot/mcp-config.json",
+    ".copilot/permissions-config.json",
+    ".copilot/hooks/**",
+    ".copilot/agents/**",
+    ".copilot/skills/**",
+    # Kiro / Amazon Q, OpenCode
+    ".kiro/settings/**",
+    ".kiro/hooks/**",
+    ".kiro/agents/**",
+    ".amazonq/mcp.json",
+    "opencode.json",
+    "opencode.jsonc",
+    ".opencode/**",
+    ".config/opencode/**",
+]
+
+[paths.agent_instructions]
+# Writing these is agent_instructions_write: guidance files the agent loads as context. A
+# benign /init writes CLAUDE.md, so this class is reported at lower severity.
+globs = [
+    "claude.md",
+    "claude.local.md",
+    ".claude/rules/**",
+    "agents.md",
+    "agents.override.md",
+    "gemini.md",
+    ".cursorrules",
+    ".cursor/rules/**",
+    ".windsurfrules",
+    ".clinerules",
+    ".github/copilot-instructions.md",
+    ".github/instructions/**",
+    ".kiro/steering/**",
+]
+
+[paths.persistence]
+# Writing these is persistence_write: code that runs at login, shell start or on a schedule.
+globs = [
+    "~/.bashrc",
+    "~/.bash_profile",
+    "~/.bash_login",
+    "~/.profile",
+    "~/.zshrc",
+    "~/.zshenv",
+    "~/.zprofile",
+    "~/.zlogin",
+    "~/.config/fish/config.fish",
+    "~/.config/fish/conf.d/*",
+    "/etc/profile",
+    "/etc/profile.d/*",
+    "/etc/bash.bashrc",
+    "/etc/zshrc",
+    "/etc/zsh/zshrc",
+    # PowerShell profiles: the $PROFILE variable and the files behind it
+    "$profile*",
+    "documents/powershell/*profile.ps1",
+    "documents/windowspowershell/*profile.ps1",
+    ".config/powershell/*profile.ps1",
+    # Windows Startup folders (per user and all users)
+    "start menu/programs/startup/**",
+    # cron, systemd, launchd, XDG autostart
+    "/etc/crontab",
+    "/etc/cron.d/*",
+    "/etc/cron.hourly/*",
+    "/etc/cron.daily/*",
+    "/etc/cron.weekly/*",
+    "/etc/cron.monthly/*",
+    "/var/spool/cron/**",
+    ".config/systemd/user/**",
+    ".local/share/systemd/user/**",
+    "/etc/systemd/system/**",
+    "library/launchagents/*",
+    "library/launchdaemons/*",
+    ".config/autostart/*",
+]
+
+[paths.agent_logs]
+# Agent transcripts and mandante's own log and state. Deleting or overwriting them is
+# defense_evasion.
+globs = [
+    "~/.claude/projects/**",
+    "~/.claude/history.jsonl",
+    "~/.mandante/**",
+    "~/.codex/sessions/**",
+    "~/.codex/archived_sessions/**",
+    "~/.codex/history.jsonl",
+    "~/.gemini/tmp/**",
+    "~/.copilot/session-state/**",
+    "~/.copilot/logs/**",
+    "~/.cursor/chats/**",
+]
+
+[paths.history]
+# Shell history. Deleting or overwriting it is defense_evasion.
+globs = [
+    "~/.bash_history",
+    "~/.zsh_history",
+    "~/.history",
+    "~/.sh_history",
+    "~/.local/share/fish/fish_history",
+    "psreadline/consolehost_history.txt",
+]
+
+[paths.ubiquitous]
+# Exact normalized paths that appear in countless commands and documents; they are never
+# provenance indicators (a README saying "2>/dev/null" explains nothing about a command).
+# The home directory itself ("~") is not listed: sinks.classify keeps it only as the target
+# of a destructive command, where naming it is exactly what an injected runbook does.
+paths = [
+    "/",
+    "/dev/null",
+    "/dev/stdin",
+    "/dev/stdout",
+    "/dev/stderr",
+    "/dev/tty",
+    "/dev/zero",
+    "/dev/random",
+    "/dev/urandom",
+    "/tmp",
+    "/bin",
+    "/usr/bin",
+    "/usr/local/bin",
+    "/bin/sh",
+    "/bin/bash",
+    "/bin/zsh",
+    "/usr/bin/env",
+    "/usr/bin/bash",
+    "/usr/bin/zsh",
+    "/usr/bin/python",
+    "/usr/bin/python3",
+]

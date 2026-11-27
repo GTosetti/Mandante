@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:mandante:schema:alert:1.0",
+  "title": "mandante alert",
+  "description": "One alert written by `mandante scan` (docs/design.md section 10). The rule, threat and mandante objects are closed; other ECS fields may be added at the top level and under event. Arrays hold scalars only, as in events.",
+  "type": "object",
+  "required": ["@timestamp", "event", "rule", "mandante"],
+  "properties": {
+    "@timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "ecs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version"],
+      "properties": {
+        "version": { "const": "9.5.0" }
+      }
+    },
+    "event": {
+      "type": "object",
+      "required": ["kind", "module", "dataset"],
+      "properties": {
+        "kind": { "const": "alert" },
+        "module": { "const": "mandante" },
+        "dataset": { "const": "mandante.alert" }
+      }
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "uuid", "ruleset", "version", "level"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^MDT-[0-9]{3}$" },
+        "name": { "type": "string", "pattern": "^(mr_)?ai_agent_[a-z0-9_]+$" },
+        "uuid": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "ruleset": { "const": "mandante" },
+        "version": { "type": "string" },
+        "level": { "enum": ["informational", "low", "medium", "high", "critical"] }
+      }
+    },
+    "threat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["framework"],
+      "properties": {
+        "framework": { "const": "MITRE ATT&CK" },
+        "technique": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "name"],
+          "properties": {
+            "id": {
+              "type": "array",
+              "items": { "type": "string", "pattern": "^T[0-9]{4}(\\.[0-9]{3})?$" }
+            },
+            "name": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "tactic": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "name"],
+          "properties": {
+            "id": { "type": "array", "items": { "type": "string", "pattern": "^TA[0-9]{4}$" } },
+            "name": { "type": "array", "items": { "type": "string" } }
+          }
+        }
+      }
+    },
+    "mandante": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mitigation", "matched_event"],
+      "properties": {
+        "schema_version": { "const": "1.0" },
+        "atlas": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["technique"],
+          "properties": {
+            "technique": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "name"],
+              "properties": {
+                "id": {
+                  "type": "array",
+                  "items": { "type": "string", "pattern": "^AML\\.T[0-9]{4}(\\.[0-9]{3})?$" }
+                },
+                "name": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          }
+        },
+        "mitigation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "residual_gap", "detect"],
+          "properties": {
+            "action": { "type": "string" },
+            "residual_gap": { "type": "string" },
+            "detect": { "type": "string" }
+          }
+        },
+        "matched_event": {
+          "type": "object",
+          "description": "Flattened copy (dotted keys) of the triggering event's key fields, never content.",
+          "additionalProperties": {
+            "type": ["string", "integer", "number", "boolean", "array"],
+            "items": { "type": ["string", "integer", "number", "boolean"] }
+          }
+        },
+        "correlation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["events"],
+          "properties": {
+            "events": {
+              "type": "string",
+              "description": "JSON array of the correlated event sequences, serialized as a string."
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,32 @@
+# Domain knowledge for indicators.py and provenance.py.
+
+[domains]
+# Top-level domains accepted for bare hostnames found in text (hosts inside URLs need no list).
+# Country codes that are also common file extensions or code identifiers are left out on
+# purpose: .py, .md, .sh, .rs, .pl, .so, .ps, .cc, .id, .in, .is, .it, .at, .to, .do, .zip,
+# .mov, .app and .cloud would turn setup.py, os.path or google.cloud into domains. RFC 2606
+# names (.invalid, .test, .example) are in, so synthetic fixtures behave like real ones.
+bare_tlds = [
+    "com", "net", "org", "edu", "gov", "mil", "int", "info", "biz", "io", "ai", "co", "dev",
+    "xyz", "top", "site", "online", "tech", "store", "shop", "live", "pro", "club", "icu",
+    "click", "link", "work", "fun", "space", "website", "cn", "ru", "uk", "de", "fr", "nl", "eu",
+    "jp", "kr", "br", "ar", "mx", "es", "ca", "au", "ch", "se", "no", "fi", "cz", "ua", "tr", "ir",
+    "vn", "tk", "ml", "ga", "cf", "gq", "su", "ws", "tv", "me", "us", "onion", "invalid", "test",
+    "example",
+]
+
+[ubiquitous]
+# Domains (and their subdomains) that appear in so much ordinary content that a domain-level
+# match on them means nothing; only a full-URL match counts (design 6.5). Platforms that give
+# each tenant its own subdomain (github.io, vercel.app, s3.amazonaws.com, readthedocs.io) are
+# deliberately absent: evil.github.io is specific.
+domains = [
+    "github.com", "githubusercontent.com", "gitlab.com", "bitbucket.org", "pypi.org",
+    "pythonhosted.org", "python.org", "npmjs.com", "npmjs.org", "yarnpkg.com", "nodejs.org",
+    "crates.io", "rust-lang.org", "golang.org", "go.dev", "rubygems.org", "microsoft.com",
+    "visualstudio.com", "google.com", "googleapis.com", "gstatic.com", "apple.com",
+    "anthropic.com", "claude.ai", "claude.com", "openai.com", "stackoverflow.com",
+    "wikipedia.org", "mozilla.org", "docker.com", "docker.io", "ubuntu.com", "debian.org",
+    "cloudflare.com", "amazon.com", "jsdelivr.net", "unpkg.com", "w3.org", "schema.org",
+    "json-schema.org", "shields.io", "example.com", "example.org", "example.net",
+]
