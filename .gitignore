@@ -1,0 +1,13 @@
+# Python tooling
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+
+# Local-only data: corpus review files and sensor output (events.jsonl, events.jsonl.1)
+# derived from real transcripts. Never committed; only aggregates reach docs/.
+local/

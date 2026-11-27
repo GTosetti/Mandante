@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mandante"
+version = "0.1.0"
+description = "Argument provenance for AI coding agent telemetry, with Sigma and Wazuh rules that use it."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Guillermo Tosetti" }]
+requires-python = ">=3.12"
+dependencies = ["PyYAML>=6.0.3,<7"]
+keywords = ["detection-engineering", "sigma", "wazuh", "ai-agents", "claude-code", "provenance"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Information Technology",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+]
+
+[project.optional-dependencies]
+# Exact, hash-pinned versions live in requirements/dev.txt.
+dev = ["pytest", "ruff", "pysigma", "sigma-cli"]
+
+[project.scripts]
+mandante = "mandante.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+# catalog/ and rules/ are data directories, not namespace packages.
+namespaces = false
+
+[tool.setuptools.package-data]
+mandante = ["catalog/*.toml", "rules/*.yml"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
